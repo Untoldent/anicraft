@@ -52,6 +52,38 @@ pub fn coons_interior(m: &mut Mesh) {
     m[10] = p22;
 }
 
+/// Distort (ADR 0142): the mesh whose four sides are the straight lines between `corners`
+/// (clockwise from the top-left). Its control points lie evenly on the bilinear surface through
+/// the corners, so the patch is exactly that surface: every point keeps its share of the way
+/// across and down.
+pub fn quad_mesh(corners: &[Vec2; 4]) -> Mesh {
+    let [tl, tr, br, bl] = *corners;
+    let mut m = [Vec2::ZERO; 16];
+    for (k, p) in m.iter_mut().enumerate() {
+        let (u, v) = ((k % 4) as f32 / 3.0, (k / 4) as f32 / 3.0);
+        *p = tl.lerp(tr, u).lerp(bl.lerp(br, u), v);
+    }
+    m
+}
+
+/// The corners of a mesh, clockwise from the top-left.
+pub fn corners(mesh: &Mesh) -> [Vec2; 4] {
+    CORNERS.map(|i| mesh[i])
+}
+
+/// The affine map that takes `rest` onto the quad `corners`, when there is one: the quad is a
+/// parallelogram (within `tol`). Any other quad bends what it distorts, and no matrix does that.
+pub fn quad_affine(rest: &Rect, corners: &[Vec2; 4], tol: f32) -> Option<crate::Affine> {
+    let [tl, tr, br, bl] = *corners;
+    let (w, h) = (rest.width(), rest.height());
+    if !(w > 1e-6 && h > 1e-6) || !corners.iter().all(|p| p.is_finite()) || (tl + br).distance(tr + bl) > tol {
+        return None;
+    }
+    let (ux, uy) = ((tr - tl) * (1.0 / w), (bl - tl) * (1.0 / h));
+    let lin = crate::Affine { m: [ux.x, ux.y, uy.x, uy.y, 0.0, 0.0] };
+    Some(crate::Affine::translate(tl.x, tl.y).mul(&lin).mul(&crate::Affine::translate(-rest.min.x, -rest.min.y)))
+}
+
 fn bernstein(t: f64) -> [f64; 4] {
     let u = 1.0 - t;
     [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t]
@@ -241,6 +273,34 @@ mod tests {
             let exact = map(&m, &r, Vec2::new(10.0 + 2.0 * i as f32, 20.0));
             let d = poly.windows(2).map(|w| crate::segment_distance(exact, w[0], w[1])).fold(f32::MAX, f32::min);
             assert!(d < tol * 2.0, "{i}: {d}");
+        }
+    }
+
+    /// A quad's mesh is the bilinear surface through its corners: sides stay straight, a
+    /// parallelogram is an affine map (and only a parallelogram is), and the rest rectangle's
+    /// own corners give the rest mesh.
+    #[test]
+    fn quad_meshes_are_bilinear() {
+        let r = rest();
+        let at_rest = [r.min, Vec2::new(r.max.x, r.min.y), r.max, Vec2::new(r.min.x, r.max.y)];
+        for (a, b) in quad_mesh(&at_rest).iter().zip(&rest_mesh(&r)) {
+            assert!(a.distance(*b) < 1e-3);
+        }
+        // A taper: the top side half as wide.
+        let taper = [Vec2::new(35.0, 20.0), Vec2::new(85.0, 20.0), r.max, Vec2::new(r.min.x, r.max.y)];
+        let m = quad_mesh(&taper);
+        assert_eq!(corners(&m), taper);
+        let mid_left = map(&m, &r, Vec2::new(10.0, 45.0));
+        assert!(mid_left.distance(Vec2::new(22.5, 45.0)) < 1e-3, "{mid_left:?}: the left side is the line between its corners");
+        let bent = warp(&Path::rect(10.0, 20.0, 100.0, 50.0), &m, &r, 0.01).expect("bends");
+        assert!(bent.cmds.iter().all(|c| !matches!(c, PathCmd::CubicTo(..))), "the frame's own sides stay straight");
+        assert!(quad_affine(&r, &taper, 1e-3).is_none(), "a taper is no matrix");
+        // A sheared, moved parallelogram is one, and it is the map the mesh makes.
+        let skew = [Vec2::new(30.0, 0.0), Vec2::new(180.0, 10.0), Vec2::new(160.0, 90.0), Vec2::new(10.0, 80.0)];
+        let xf = quad_affine(&r, &skew, 1e-3).expect("a parallelogram");
+        let m = quad_mesh(&skew);
+        for p in [r.min, r.center(), Vec2::new(40.0, 60.0)] {
+            assert!(map(&m, &r, p).distance(xf.apply(p)) < 1e-2, "{p:?}");
         }
     }
 

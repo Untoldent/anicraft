@@ -54,11 +54,11 @@ pub fn specs() -> Vec<CommandSpec> {
             "Layer Properties",
             "Modify/Timeline",
             None,
-            "{layer?, name?, type?: normal|mask|masked|guide|guided, mask?: coverage|alpha|luminance (a mask layer's mask type), color?, outline?: bool (view as outlines), height?: 100|200|300, opacity?: 0..100 (percent), visible?, locked?, onion?} sets several at once, as one undo step; answers with the layer's properties",
+            "{layer? | layers?: [ids] (default: every layer selected in the layer list), name? (one layer only), type?: normal|mask|masked|guide|guided, mask?: coverage|alpha|luminance (a mask layer's mask type), color?, outline?: bool (view as outlines), height?: 100|200|300, opacity?: 0..100 (percent), visible?, locked?, onion?} sets several at once, on every one of the layers, as one undo step; answers with the layer's properties (several layers: the first one's, and `layers`, the layers set). A layer's effects are layer.set_effects",
             true,
             set_properties,
         ),
-        c("layer.properties", "Get Layer Properties", "", None, "{layer?} the layer's name, type, mask type (mask layers), colour, outline, height (percent), opacity (percent), visible, locked and onion", false, |s, p| properties(s, layer_id(s, p)?)),
+        c("layer.properties", "Get Layer Properties", "", None, "{layer?} the layer's name, type, mask type (mask layers), colour, outline, height (percent), opacity (percent), visible, locked, onion, and its effects when it has some (as layer.effects gives them)", false, |s, p| properties(s, layer_id(s, p)?)),
     ]
 }
 
@@ -160,11 +160,15 @@ fn set_mask(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn set_properties(s: &mut Session, p: &Value) -> Result<Value> {
-    let id = layer_id(s, p)?;
+    // Every layer selected in the layer list (ADR 0131), unless one or some are named.
+    let ids = crate::cmds_timeline::layer_targets(s, p)?;
     // Every param is read (and checked) before anything changes.
     let name: Option<String> = opt_str(p, "name")?.map(|n| n.chars().take(128).collect());
     if name.as_ref().is_some_and(|n| n.trim().is_empty()) {
         return Err(EngineError::Param("layer name must not be empty".into()));
+    }
+    if name.is_some() && ids.len() > 1 {
+        return Err(EngineError::Param("a name is one layer's: name one 'layer', or leave 'name' out".into()));
     }
     let ty = opt_str(p, "type")?;
     let color = opt_color(p, "color")?;
@@ -173,44 +177,63 @@ fn set_properties(s: &mut Session, p: &Value) -> Result<Value> {
     let opacity = opacity_param(p)?;
     let mask = mask_param(p)?;
     let (visible, locked, onion) = (opt_bool(p, "visible")?, opt_bool(p, "locked")?, opt_bool(p, "onion")?);
-    if let Some(ty) = ty {
-        let now = crate::cmds_timeline::layer_type_json(s, id);
-        if now.get("type").and_then(Value::as_str) != Some(ty) {
-            crate::cmds_timeline::set_type(s, id, ty)?;
+    let several = ids.len() > 1;
+    let mut masks = 0;
+    for &id in &ids {
+        if let Some(ty) = ty {
+            let now = crate::cmds_timeline::layer_type_json(s, id);
+            // Among several, a layer that can't change type (a folder, the camera, an
+            // armature) keeps its own; one layer alone says why it can't.
+            let fixed = several && s.timeline().layer(id).is_some_and(|l| matches!(l.kind, LayerKind::Folder | LayerKind::Camera | LayerKind::Armature));
+            if !fixed && now.get("type").and_then(Value::as_str) != Some(ty) {
+                crate::cmds_timeline::set_type(s, id, ty)?;
+            }
+        }
+        let l = s.layer_mut(Some(id))?;
+        if let Some(m) = mask {
+            // Among several layers, the mask type is the mask layers'.
+            if l.kind == LayerKind::Mask {
+                l.mask_mode = m;
+                masks += 1;
+            } else if !several {
+                return Err(EngineError::State("only a mask layer has a mask type".into()));
+            }
+        }
+        if let Some(n) = &name {
+            l.name.clone_from(n);
+        }
+        if let Some(c) = color {
+            l.color = c.with_alpha(1.0);
+        }
+        if let Some(o) = outline {
+            l.outline = o;
+        }
+        if let Some(h) = height {
+            l.height_rows = h;
+        }
+        if let Some(o) = opacity {
+            l.opacity = o;
+        }
+        if let Some(v) = visible {
+            l.visible = v;
+        }
+        if let Some(v) = locked {
+            l.locked = v;
+        }
+        if let Some(v) = onion {
+            l.onion = v;
         }
     }
-    let l = s.layer_mut(Some(id))?;
-    if let Some(m) = mask {
-        if l.kind != LayerKind::Mask {
-            return Err(EngineError::State("only a mask layer has a mask type".into()));
-        }
-        l.mask_mode = m;
+    if mask.is_some() && masks == 0 {
+        return Err(EngineError::State("only a mask layer has a mask type".into()));
     }
-    if let Some(n) = name {
-        l.name = n;
+    let first = ids.first().copied().ok_or_else(|| EngineError::State("no layer to set".into()))?;
+    let mut out = properties(s, first)?;
+    // One layer answers as it always has; several also say which were set.
+    if several {
+        out["layers"] = json!(ids.iter().map(|l| l.0).collect::<Vec<_>>());
     }
-    if let Some(c) = color {
-        l.color = c.with_alpha(1.0);
-    }
-    if let Some(o) = outline {
-        l.outline = o;
-    }
-    if let Some(h) = height {
-        l.height_rows = h;
-    }
-    if let Some(o) = opacity {
-        l.opacity = o;
-    }
-    if let Some(v) = visible {
-        l.visible = v;
-    }
-    if let Some(v) = locked {
-        l.locked = v;
-    }
-    if let Some(v) = onion {
-        l.onion = v;
-    }
-    properties(s, id)
+    Ok(out)
 }
 
 fn properties(s: &Session, id: LayerId) -> Result<Value> {
@@ -232,6 +255,10 @@ fn properties(s: &Session, id: LayerId) -> Result<Value> {
     // A reference video (ADR 0116), on the layers that have one.
     if l.video.is_some() {
         out["video"] = crate::cmds_video::video_json(l);
+    }
+    // Its effects (ADR 0141), on the layers that have some.
+    if !l.effects.is_none() {
+        out["effects"] = crate::cmds_effects::effects_json(&l.effects);
     }
     Ok(out)
 }

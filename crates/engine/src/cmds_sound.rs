@@ -1,6 +1,6 @@
-//! Sound commands (ADR 0020, ADR 0039): import sounds into the library, put them on keyframes,
-//! set their sync, repeats and effect envelopes, set layer volumes and mutes, delete sounds,
-//! and mix the movie's soundtrack to a WAV file.
+//! Sound commands (ADR 0020, ADR 0039, ADR 0140): import sounds into the library, put them on
+//! keyframes, set their sync, repeats, in and out points and effect envelopes, split a stream
+//! at a frame, set layer volumes and mutes, delete sounds, and mix the soundtrack to a WAV file.
 
 use crate::cmds_timeline::{keyframe_mut, target};
 use crate::params::*;
@@ -38,7 +38,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Place Sound",
             "",
             None,
-            "{sound, layer?, frame? (a blank keyframe is made there if the frame is empty), sync?: event|start|stop|stream, repeat?, loop?, effect?, envelope?, extend? (lengthen the layer's last span to the sound's length)}",
+            "{sound, layer?, frame? (a blank keyframe is made there if the frame is empty), sync?: event|start|stop|stream, repeat?, loop?, in_sec?, out_sec? (as sound.set takes them), effect?, envelope?, extend? (lengthen the layer's last span to the length of one play)}",
             true,
             place,
         ),
@@ -47,9 +47,18 @@ pub fn specs() -> Vec<CommandSpec> {
             "Sound Settings",
             "",
             None,
-            "{layer?, frame?, sound?: id | null (null takes the sound off), sync?, repeat?, loop?, effect?: none|left_channel|right_channel|fade_left_to_right|fade_right_to_left|fade_in|fade_out|custom (presets shape over the time the sound is heard; custom starts from the effect before), envelope?: [{at (seconds from the sound's start), left (0–1), right (0–1)}…] (1–16 points; makes the effect custom)}",
+            "{layer?, frame?, sound?: id | null (null takes the sound off), sync?, repeat?, loop?, in_sec? (the in point: seconds into the sound where each play starts; null = its start), out_sec? (the out point: seconds into the sound where each play ends, after the in point; null = its end), effect?: none|left_channel|right_channel|fade_left_to_right|fade_right_to_left|fade_in|fade_out|custom (presets shape over the time the sound is heard; custom starts from the effect before), envelope?: [{at (seconds from where the sound is first heard), left (0–1), right (0–1)}…] (1–16 points; makes the effect custom)}",
             true,
             set,
+        ),
+        c(
+            "sound.split",
+            "Split Audio",
+            "Modify/Timeline",
+            None,
+            "{layer?, frame?} (a Stream sound is cut at the frame: a keyframe is made there and the sound carries on from it, so each half can be moved, trimmed and faded on its own; a sound that repeats or loops keeps repeating after the cut, and an effect is divided between the halves)",
+            true,
+            split,
         ),
         c("layer.toggle_mute", "Mute/Unmute Layer", "", None, "{layer?} (its sounds, and those in the symbols on it, go silent in playback and every export)", true, toggle_mute),
         c("layer.set_volume", "Layer Volume", "", None, "{volume? (0–1: the layer's sounds and those in the symbols on it), muted?, layer?}", true, set_volume),
@@ -156,10 +165,11 @@ fn envelope_param(v: &Value) -> Result<Vec<EnvelopePoint>> {
     Ok(clean_points(&out))
 }
 
-/// `sync`, `repeat`, `loop`, `effect` and `envelope` from params over `fs`. `heard` is how
-/// long the sound would be heard, in seconds (Custom starts from the effect's shape over it).
-fn apply_settings(p: &Value, fs: FrameSound, heard: &dyn Fn(&FrameSound) -> f64) -> Result<FrameSound> {
-    let mut fs = apply_timing(p, fs)?;
+/// `sync`, `repeat`, `loop`, `in_sec`, `out_sec`, `effect` and `envelope` from params over
+/// `fs`, the keyframe's sound being `snd`. `heard` is how long the sound would be heard, in
+/// seconds (Custom starts from the effect's shape over it).
+fn apply_settings(p: &Value, fs: FrameSound, snd: Option<&Sound>, heard: &dyn Fn(&FrameSound) -> f64) -> Result<FrameSound> {
+    let mut fs = apply_trim(p, apply_timing(p, fs)?, snd)?;
     if let Some(e) = opt_str(p, "effect")? {
         let want = SoundEffect::from_key(e).ok_or_else(|| EngineError::Param("param 'effect' must be none, left_channel, right_channel, fade_left_to_right, fade_right_to_left, fade_in, fade_out or custom".into()))?;
         fs.effect = match want {
@@ -199,6 +209,56 @@ fn apply_timing(p: &Value, mut fs: FrameSound) -> Result<FrameSound> {
     Ok(fs)
 }
 
+/// The in and out points (`in_sec`, `out_sec`: seconds into the sound; `null` puts one back at
+/// the sound's start or end) from params over `fs` (ADR 0140). They are kept as frames of the
+/// sound, so a point lands on a sample.
+fn apply_trim(p: &Value, mut fs: FrameSound, snd: Option<&Sound>) -> Result<FrameSound> {
+    if p.get("in_sec").is_none() && p.get("out_sec").is_none() {
+        return Ok(fs);
+    }
+    let snd = snd.ok_or_else(|| EngineError::State("the keyframe's sound is no longer in the library: its in and out points can't be set".into()))?;
+    let rate = f64::from(snd.rate.max(1));
+    let started = fs.window(snd.frames).0 + fs.offset(snd.frames);
+    let seconds = |key: &str, v: &Value| -> Result<u64> {
+        let x = v.as_f64().filter(|x| x.is_finite() && (0.0..=MAX_ENVELOPE_SECONDS).contains(x)).ok_or_else(|| EngineError::Param(format!("param '{key}' must be seconds into the sound (0 to {MAX_ENVELOPE_SECONDS}), or null")))?;
+        Ok((x * rate).round() as u64)
+    };
+    match p.get("in_sec") {
+        None => {}
+        Some(Value::Null) => fs.in_frames = 0,
+        Some(v) => fs.in_frames = seconds("in_sec", v)?,
+    }
+    match p.get("out_sec") {
+        None => {}
+        Some(Value::Null) => fs.out_frames = None,
+        // At or past the sound's end is its end.
+        Some(v) => fs.out_frames = Some(seconds("out_sec", v)?).filter(|o| *o < snd.frames),
+    }
+    if fs.window(snd.frames).1 == 0 {
+        return Err(EngineError::Param(format!("the in point must come before the out point and the sound's end ('{}' is {:.3} s long)", snd.name, snd.seconds())));
+    }
+    // A custom envelope's times count from where the sound is first heard. When that moves,
+    // the points move the other way, so each stays on the audio it was drawn over.
+    let starts = fs.window(snd.frames).0 + fs.offset(snd.frames);
+    if let SoundEffect::Custom(pts) = &fs.effect
+        && starts != started
+        && !pts.is_empty()
+    {
+        let by = (starts as f64 - started as f64) / rate;
+        let moved = if by > 0.0 { split_points(pts, by).1 } else { clean_points(&pts.iter().map(|p| EnvelopePoint::new(p.at - by, p.left, p.right)).collect::<Vec<_>>()) };
+        fs.effect = SoundEffect::Custom(moved);
+    }
+    Ok(fs)
+}
+
+/// The in and out points and the offset of `fs` on `snd`, in seconds, for results.
+fn trim_json(fs: &FrameSound, snd: Option<&Sound>) -> (Value, Value, Value) {
+    let Some(snd) = snd else { return (Value::Null, Value::Null, Value::Null) };
+    let rate = f64::from(snd.rate.max(1));
+    let (first, len) = fs.window(snd.frames);
+    (json!(first as f64 / rate), json!((first + len) as f64 / rate), json!(fs.offset(snd.frames) as f64 / rate))
+}
+
 fn sound_param(s: &Session, p: &Value) -> Result<SoundId> {
     let id = SoundId(opt_u64(p, "sound")?.ok_or_else(|| EngineError::Param("param 'sound' is required (a sound id from the library)".into()))?);
     s.doc.sound(id).map(|_| id).ok_or_else(|| EngineError::State(format!("no sound with id {} in the library", id.0)))
@@ -210,9 +270,12 @@ fn sound_param(s: &Session, p: &Value) -> Result<SoundId> {
 pub(crate) fn place(s: &mut Session, p: &Value) -> Result<Value> {
     let id = sound_param(s, p)?;
     let fps = s.doc.stage.fps;
-    let want = s.doc.sound(id).map_or(1, |x| x.movie_frames(fps));
+    let whole = s.doc.sound(id).map_or(1, |x| x.movie_frames(fps));
     let snd = s.doc.sound(id).cloned();
-    let fs = apply_settings(p, FrameSound::new(id), &|fs| snd.as_ref().map_or(0.0, |x| fs.heard_seconds(x, want, want, fps)))?;
+    let fs = apply_settings(p, FrameSound::new(id), snd.as_ref(), &|fs| snd.as_ref().map_or(0.0, |x| fs.heard_seconds(x, whole, whole, fps)))?;
+    // One play of the part between its in and out points.
+    let want = snd.as_ref().map_or(1, |x| fs.movie_frames(x, fps));
+    let (in_sec, out_sec, _) = trim_json(&fs, snd.as_ref());
     let (lid, frame) = target(s, p)?;
     let extend = opt_bool(p, "extend")?.unwrap_or(false);
     let layer = s.layer_mut(lid)?;
@@ -229,7 +292,7 @@ pub(crate) fn place(s: &mut Session, p: &Value) -> Result<Value> {
     if extend && last && k.duration < want {
         k.duration = want.min(MAX_FRAME.saturating_sub(k.start).saturating_add(1)).max(1);
     }
-    let out = json!({"layer": layer_id.0, "keyframe": k.start, "duration": k.duration, "sound": id.0, "sync": fs.sync.key(), "effect": fs.effect.key(), "frames": want});
+    let out = json!({"layer": layer_id.0, "keyframe": k.start, "duration": k.duration, "sound": id.0, "sync": fs.sync.key(), "effect": fs.effect.key(), "frames": want, "in_sec": in_sec, "out_sec": out_sec});
     k.sound = Some(fs);
     Ok(out)
 }
@@ -249,7 +312,8 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
     let tl = s.timeline();
     let place = tl.layer(lid.unwrap_or(s.layer)).and_then(|l| l.keyframe_at(frame)).map(|k| (k.duration, s.doc.frame_count().saturating_sub(s.doc.scene_start(s.scene).saturating_add(k.start))));
     let sounds = s.doc.sounds.clone();
-    let heard = move |fs: &FrameSound| match (sounds.iter().find(|x| x.id == fs.sound), place) {
+    let find = sounds.clone();
+    let heard = move |fs: &FrameSound| match (find.iter().find(|x| x.id == fs.sound), place) {
         (Some(x), Some((span, rest))) => fs.heard_seconds(x, span, rest, fps),
         _ => 0.0,
     };
@@ -259,15 +323,118 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({"keyframe": k.start, "removed": had}));
     };
     let base = match (change, k.sound.clone()) {
-        (Some(id), Some(cur)) => FrameSound { sound: id, ..cur },
+        // Another sound starts whole: the points belonged to the one before.
+        (Some(id), Some(cur)) if id != cur.sound => FrameSound { sound: id, in_frames: 0, out_frames: None, offset_frames: 0, ..cur },
+        (Some(_), Some(cur)) => cur,
         (Some(id), None) => FrameSound::new(id),
         (None, Some(cur)) => cur,
         (None, None) => return Err(EngineError::State(format!("the keyframe at frame {} has no sound; pass \"sound\"", k.start + 1))),
     };
-    let fs = apply_settings(p, base, &heard)?;
-    let out = json!({"keyframe": k.start, "sound": fs.sound.0, "sync": fs.sync.key(), "repeat": fs.repeat, "loop": fs.looping, "effect": fs.effect.key(), "envelope": envelope_json(&fs.effect)});
+    let snd = sounds.iter().find(|x| x.id == base.sound).map(|x| &**x);
+    let fs = apply_settings(p, base, snd, &heard)?;
+    let (in_sec, out_sec, offset_sec) = trim_json(&fs, snd);
+    let out = json!({"keyframe": k.start, "sound": fs.sound.0, "sync": fs.sync.key(), "repeat": fs.repeat, "loop": fs.looping, "in_sec": in_sec, "out_sec": out_sec, "offset_sec": offset_sec, "effect": fs.effect.key(), "envelope": envelope_json(&fs.effect)});
     k.sound = Some(fs);
     Ok(out)
+}
+
+/// The volumes (left, right) an envelope of `pts` (in time order, not empty) has at `t`:
+/// straight lines between its points, level outside them, as the mixer plays it.
+fn level_at(pts: &[EnvelopePoint], t: f64) -> (f32, f32) {
+    let i = pts.partition_point(|p| p.at <= t);
+    match (i.checked_sub(1).and_then(|j| pts.get(j)), pts.get(i)) {
+        (Some(a), Some(b)) if b.at > a.at => {
+            let x = (t - a.at) / (b.at - a.at);
+            (anicraft_doc::audio::mix::lerp(a.left, b.left, x), anicraft_doc::audio::mix::lerp(a.right, b.right, x))
+        }
+        (Some(a), _) => (a.left, a.right),
+        (None, Some(b)) => (b.left, b.right),
+        (None, None) => (1.0, 1.0),
+    }
+}
+
+/// An envelope cut at `t` seconds: the points up to the cut, and the points after it counted
+/// from the cut. Each half gets a point at the cut holding the volume there, unless nothing
+/// lies beyond it (an envelope is level outside its points), so neither grows past
+/// [`MAX_ENVELOPE_POINTS`].
+fn split_points(pts: &[EnvelopePoint], t: f64) -> (Vec<EnvelopePoint>, Vec<EnvelopePoint>) {
+    let (l, r) = level_at(pts, t);
+    let mut before: Vec<EnvelopePoint> = pts.iter().filter(|p| p.at < t).copied().collect();
+    let mut after: Vec<EnvelopePoint> = pts.iter().filter(|p| p.at > t).map(|p| EnvelopePoint::new(p.at - t, p.left, p.right)).collect();
+    if before.is_empty() || before.len() < pts.len() {
+        before.push(EnvelopePoint::new(t, l, r));
+    }
+    if after.is_empty() || after.len() < pts.len() {
+        after.insert(0, EnvelopePoint::new(0.0, l, r));
+    }
+    (clean_points(&before), clean_points(&after))
+}
+
+/// Split Audio (ADR 0140, #502): the Stream sound playing at the frame is cut there. A
+/// keyframe is made at the frame (holding what the frame showed, as F6 does), and its sound
+/// carries on from where the first half stops, so the movie sounds as before and each half can
+/// then be moved, trimmed or faded alone.
+///
+/// A sound played once is cut by its points: the first half's out point and the second half's
+/// in point are the cut. A sound that repeats or loops can't end part-way through a play by
+/// its points, so the first half stays as it is (its span ends it at the cut) and the second
+/// half starts part-way into a play ([`FrameSound::offset_frames`]) with the repeats that were
+/// left. An effect is divided: each half gets the points of its own stretch.
+fn split(s: &mut Session, p: &Value) -> Result<Value> {
+    let (lid, frame) = target(s, p)?;
+    let lid = lid.unwrap_or(s.layer);
+    let fps = s.doc.stage.fps;
+    let rest = s.doc.frame_count().saturating_sub(s.doc.scene_start(s.scene));
+    let layer = s.timeline().layer(lid).ok_or_else(|| EngineError::State(format!("no layer with id {}", lid.0)))?;
+    let k = layer.keyframe_at(frame).ok_or_else(|| EngineError::State(format!("frame {} is empty on this layer", frame + 1)))?;
+    let fs = k.sound.clone().filter(|f| f.sync != SoundSync::Stop).ok_or_else(|| EngineError::State(format!("the keyframe at frame {} has no sound to split: put the playhead on a layer's sound", k.start + 1)))?;
+    if fs.sync != SoundSync::Stream {
+        return Err(EngineError::State(format!("Split Audio cuts Stream sounds: this one's Sync is {}, so it plays on whatever its frames do. Set Sync to Stream first", fs.sync.label())));
+    }
+    if frame == k.start {
+        return Err(EngineError::State("the sound starts on this frame: move the playhead to where it should be cut".into()));
+    }
+    let snd = s.doc.sound(fs.sound).cloned().ok_or_else(|| EngineError::State("the keyframe's sound is no longer in the library".into()))?;
+    let (start, duration) = (k.start, k.duration);
+    let rate = snd.rate.max(1);
+    let (first, len) = fs.window(snd.frames);
+    if len == 0 {
+        return Err(EngineError::State("the sound's in and out points leave nothing to split".into()));
+    }
+    // Where the cut falls: frames of the sound from where it is first heard, and seconds.
+    let cut = frame_start(u64::from(frame - start), fps, rate);
+    let cut_sec = cut as f64 / f64::from(rate);
+    let at = fs.offset(snd.frames).saturating_add(cut);
+    let plays = if fs.looping { u64::MAX } else { u64::from(fs.repeat.clamp(1, MAX_REPEAT)) };
+    if at / len >= plays {
+        return Err(EngineError::State(format!("the sound has ended by frame {}: there is nothing to split there", frame + 1)));
+    }
+    let (mut a, mut b) = (fs.clone(), fs.clone());
+    if fs.looping {
+        b.offset_frames = at % len;
+    } else if plays == 1 {
+        a.out_frames = Some(first + at);
+        (b.in_frames, b.offset_frames) = (first + at, 0);
+    } else {
+        b.repeat = u32::try_from(plays - at / len).unwrap_or(1);
+        b.offset_frames = at % len;
+    }
+    // The effect over the time the sound was heard, as points; one point is a level that both
+    // halves keep as it is.
+    let pts = fs.effect.points(fs.heard_seconds(&snd, duration, rest.saturating_sub(start), fps));
+    if pts.len() > 1 {
+        let (before, after) = split_points(&pts, cut_sec);
+        (a.effect, b.effect) = (SoundEffect::Custom(before), SoundEffect::Custom(after));
+    }
+    let layer = s.layer_mut(Some(lid))?;
+    crate::cmds_timeline::insert_keyframe_at(layer, frame, true)?;
+    for (at, fs) in [(start, a), (frame, b.clone())] {
+        if let Some(k) = layer.keyframe_starting_at(at).and_then(|i| layer.keyframe_mut(i)) {
+            k.sound = Some(fs);
+        }
+    }
+    let (in_sec, out_sec, offset_sec) = trim_json(&b, Some(&snd));
+    Ok(json!({"layer": lid.0, "first": {"keyframe": start, "duration": frame - start}, "second": {"keyframe": frame, "duration": start + duration - frame, "repeat": b.repeat, "loop": b.looping, "in_sec": in_sec, "out_sec": out_sec, "offset_sec": offset_sec}, "cut_sec": cut_sec}))
 }
 
 /// A custom effect's points as `[{at, left, right}…]` (`null` for the presets).

@@ -227,7 +227,7 @@ fn apply(s: &mut Session, prepared: Prepared) -> Result<Value> {
                     stroke: None,
                     fill_rule: FillRule::NonZero,
                     merge: false,
-                    warp: None,
+                    warp: None, primitive: None,
                 };
                 let eid = ElementId(s.doc.alloc_id());
                 let el = Element { id: eid, name: b.name.clone(), transform: place.mul(&Affine::scale(up, up)), color: ColorEffect::opacity(1.0), kind: ElementKind::Shape(shape) };

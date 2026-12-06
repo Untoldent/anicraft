@@ -331,6 +331,7 @@ fn settle(app: &mut App) {
         app.s.end_gesture();
     }
     app.drag = Drag::None;
+    app.lasso.clear();
     app.tl_drag = crate::timeline::TlDrag::None;
     app.tl_layer_drag = None;
     app.me_drag = None;
@@ -346,10 +347,11 @@ fn settle(app: &mut App) {
     app.raw_points = Value::Null;
     app.raw_touched.clear();
     app.raw_with.clear();
-    // Windows that edit one keyframe or layer of this document.
+    // Windows and dialogs that target this document.
     app.envelope = None;
     app.ease = None;
     app.layer_props = None;
+    app.new_symbol = None;
     app.aids_dialogs = Default::default();
     // The History panel's picks and Save As Command number this document's undo steps: in
     // another document the same numbers are other steps.
@@ -360,6 +362,7 @@ fn settle(app: &mut App) {
 /// The document in `app` is another one from here on: nothing drawn for the last one is kept
 /// (ADR 0112: a document that isn't shown holds no render caches).
 fn arrived(app: &mut App) {
+    app.new_symbol = None;
     app.stage_cache.forget_document();
     app.last_revision = 0;
     app.heard = None;
@@ -441,6 +444,10 @@ fn already_open(app: &App, id: &str, params: &Value) -> Option<usize> {
         return None;
     }
     let path = match id {
+        // In a browser an opened file is one just picked or dropped, known only by its name:
+        // a second file may share it (a backup from another folder), and even the same file
+        // may have changed on disk since. It always opens, in a tab of its own.
+        "file.open" if platform::WEB => return None,
         "file.open" => PathBuf::from(params.get("path")?.as_str()?),
         "file.open_recent" => match (params.get("index").and_then(Value::as_u64), params.get("path").and_then(Value::as_str)) {
             (Some(i), _) => app.s.recent.entries().get(usize::try_from(i).ok()?)?.path.clone(),

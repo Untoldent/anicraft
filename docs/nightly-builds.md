@@ -11,7 +11,7 @@ release branch, no signing); this page describes what exists and how to exercise
 | Build switch | `ANICRAFT_BUILD_CHANNEL=nightly-v1` makes `build.rs` emit `cfg(anicraft_nightly_v1)`. Unset, empty or `stable` is stable; anything else is a build error. |
 | Version | `ANICRAFT_VERSION=X.Y.Z-nightly.YYYYMMDD.<run>.<attempt>.g<sha12>`, with `ANICRAFT_BUILD_SHA` (40 hex) and `ANICRAFT_BUILD_DATE` (`YYYY-MM-DD`) that must match it. A nightly build without them fails in `build.rs`. |
 | Version query | `--version`, `-V`, and the Launcher's `--launch-profile nightly-v1 --profile-root <abs> --version` print exactly `AniCraft <version> (nightly-v1)` on stdout, nothing on stderr, exit 0 — before logging, the profile check, IPC or any window. `AniCraft Nightly` is the display name (window title, Windows ProductName, desktop `Name=`), never part of this line. |
-| Launch | `--launch-profile nightly-v1 --profile-root <abs> -- [files…]`, as separate tokens. A nightly build without a profile is refused in a native dialog ("Open AniCraft Nightly from ArtCraft Launcher"); a stable build refuses the profile. |
+| Launch | `--launch-profile nightly-v1 --profile-root <abs> -- [files…]`, `ANICRAFT_PROFILE_ROOT=<abs>`, or direct launch (which self-isolates into `craft_nightly::canonical_profile_root("anicraft")`). A stable build refuses nightly profile flags and `ANICRAFT_PROFILE_ROOT`. |
 | Identities | Package, macOS bundle and Launcher: `ai.storyteller.anicraft.nightly`. Window/Wayland app id and Windows AUMID: `ai.storyteller.anicraft.nightly-v1`. Two different strings; `src/platform.rs` keeps both. |
 | Assets | `anicraft-<v>-windows-x86_64-nightly.unsigned.zip` (the compiler's intermediate), `anicraft-<v>-linux-x86_64-nightly.tar.gz` (`anicraft` the launcher, `anicraft-bin` the GUI, the icon and the notices), `anicraft-<v>-macos-aarch64-nightly.zip` holding `AniCraft Nightly.app`. GUI only: no `anicraft-cli`, portable marker, `.desktop`, DMG, associations or URL types. |
 
@@ -42,6 +42,11 @@ it (no symlinked `Recovery`); and it is refused when `ANICRAFT_RECOVERY_DIR`,
 `ANICRAFT_TEMPLATES_DIR`, `ANICRAFT_COMMANDS_DIR`, `ANICRAFT_THEMES_DIR`, `ANICRAFT_LOG_DIR` or
 `ANICRAFT_PLUGINS` is inherited, or when a native build inherits another app's `FLATPAK_ID`
 (the Nightly Flatpak itself is allowed, and its profile must stay in its own home).
+
+Profiles using the shared nightly storage validator require real directories for saved data. Existing
+profiles with linked entries, even links within the same profile, need to be migrated to ordinary
+files and folders before reopening. Direct-launch profile selection is part of the coordinated
+nightly rollout rather than a change to stable settings placement.
 
 No single-instance socket exists in AniCraft (a second launch is a second window); the control
 port's `control.json` is not written either, because Nightly never opens the control port.

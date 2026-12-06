@@ -5,16 +5,57 @@ MCP client (an AI assistant, an editor, a script) can then open a document, draw
 look at frames and export through the same commands the app uses.
 
 ```sh
+anicraft-cli mcp                                    # the AniCraft window you have open, while AI agents are on (below)
 ROOTS="--automation-read-root /work/project --automation-write-root /work/project/renders"
-anicraft-cli mcp $ROOTS                   # a new, empty document
-anicraft-cli mcp scene.anicraft $ROOTS    # open a document
-anicraft-cli mcp --sample $ROOTS          # the sample animation
-anicraft-cli mcp --bridge 9878 $ROOTS     # the AniCraft window you have open (below)
+anicraft-cli mcp --headless $ROOTS                  # a new, empty document
+anicraft-cli mcp scene.anicraft $ROOTS              # open a document
+anicraft-cli mcp --sample $ROOTS                    # the sample animation
 ```
+
+## AI agents in the open window
+
+The ArtCraft Launcher has one switch for every Craft app: **Settings › AI agents › Let AI agents
+use Craft apps**. With it on (and the suite's `AI-MCP` flag, under which the apps follow that
+switch), the launcher adds one `ArtCraft` entry to Claude Desktop, Claude Code, Cursor and LM
+Studio, and the gateway behind it runs plain `anicraft-cli mcp`. AniCraft writes no client configuration of
+its own.
+
+* **While the switch names AniCraft**, the open AniCraft window lets agents in: every edit appears
+  there at once and undoes with Ctrl+Z, like your own. The status bar says "AI agents on". The
+  window listens on `127.0.0.1` only, with a token kept in the settings folder (`agent-control.token`,
+  readable only by you) and a challenge handshake, and writes `agent-connection.json` there so
+  `anicraft-cli mcp` finds it before every call: no port or token in any client's settings. Turn
+  the switch off and the window stops listening at once, with no restart.
+* **Agents open and save files only in the agent folders**: `Documents/ArtCraft/Agents/AniCraft`
+  unless the settings name others. The `agent_folders` tool tells an agent which they are. Your
+  own work in the window is not limited.
+* **While AniCraft is closed**, `mcp` starts it and waits for its window (the default), works on a
+  document of its own inside the agent folders, or says AniCraft isn't running: the settings'
+  `whenAppClosed` (`launch`, `headless` or `error`), or `--when-closed` for one client.
+* **With the switch off**, `mcp` works on a document of its own inside the automation roots given
+  on its command line, and with none it may open and save no file.
+
+The settings are `agents.json` in AniCraft's settings folder (the same folder as `control.json`,
+below), in the shared Craft format:
+
+```json
+{"controlPort": 0, "readRoot": "", "writeRoot": "", "whenAppClosed": "launch", "allowAgentControl": true}
+```
+
+`controlPort` 0 picks a free port; `readRoot` and `writeRoot` empty use the default agent folder;
+`allowAgentControl` false keeps agents out even with the switch on. They apply when AniCraft
+starts. A file that can't be read keeps agents out, and the status bar says why. AniCraft has no
+page for them in Preferences yet.
+
+`--headless` always works on a document of its own, as do a document, `--sample` and
+`--plugins` on the command line: both roots are then required, as below.
 
 ## The two folders an assistant may use
 
-`mcp` does not start without both of these (it prints why and exits with code 2):
+`mcp` does not start without both of these (it prints why and exits with code 2), except plain
+`mcp` with the suite's `AI-MCP` flag on (above): it then keeps to the agent folders while AI agents
+are on, and without roots touches no file otherwise. Roots given to it are used for a session of its
+own:
 
 | Flag | The assistant's commands may |
 |---|---|
@@ -44,12 +85,14 @@ client's configuration: a relative one starts at the folder the client launches 
 and the other subcommands (`exec`, `run`, `render`, …), which you run yourself, are not limited.
 The design is ADR 0124.
 
-## Headless or live
+## Headless, or the older `--bridge`
 
-Without `--bridge` the server edits a document of its own, with no window: good for pipelines and
-batch work. Save it (`file.save`) to keep the result.
+`--headless` (or a document, `--sample` or `--plugins`) edits a document of its own, with no
+window: good for pipelines and batch work. Save it (`file.save`) to keep the result.
 
-With `--bridge <port>` the same tools act on the AniCraft window you have open, started with
+`--bridge <port>` is the older way to reach a window, and goes in a later release: it prints a
+notice on stderr, and plain `mcp` with AI agents on replaces it. With it the same tools act on the
+AniCraft window you have open, started with
 `anicraft --control <port>`: every edit appears there at once, and Ctrl+Z undoes it
 (`docs/control-protocol.md`, ADR 0104). The server starts even when AniCraft isn't open (an
 assistant starts its servers when it starts) and connects on the first tool call; until AniCraft is
@@ -67,7 +110,9 @@ It speaks protocol revisions 2025-06-18, 2025-03-26 and 2024-11-05.
 
 ## Connecting a client
 
-Most clients take a server entry like this one (use the full path to `anicraft-cli`):
+With AI agents on in the ArtCraft Launcher there is nothing to set up: the launcher's `ArtCraft`
+entry reaches AniCraft. For a client of your own, or without the launcher, most clients take a
+server entry like this one (use the full path to `anicraft-cli`):
 
 ```json
 {
@@ -82,7 +127,8 @@ Most clients take a server entry like this one (use the full path to `anicraft-c
 }
 ```
 
-For live editing, start AniCraft with `--control 9878` (a desktop shortcut is handy) and use:
+Without the launcher's switch, the older way to edit live (deprecated): start AniCraft with
+`--control 9878` and use:
 
 ```json
 {
@@ -106,6 +152,7 @@ For live editing, start AniCraft with `--control 9878` (a desktop shortcut is ha
 | `anicraft_run_script` | Runs several commands in order; stops at the first error and says which step failed. |
 | `anicraft_document` | Describes the document: stage, scenes, layers and keyframes, library, and the current scene, frame, layer and selection. |
 | `anicraft_render` | Returns a frame of the current scene as a PNG picture, exactly as exported. |
+| `agent_folders` | The folders the agent's commands may open from (`read_folder`) and save to (`write_folder`); `null` for none. |
 
 The assistant sees one tool per job, not one per command: the command list is long and grows
 with every release, and `anicraft_commands` lets it find what it needs. Frames in params are

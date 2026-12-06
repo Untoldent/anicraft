@@ -704,9 +704,11 @@
 
   // ----- sound ------------------------------------------------------------------------------------
   // Event and Start sounds play in full from their keyframe; Stream sounds play over their
-  // keyframe's span; Stop stops the sound. Each is heard at its layers' volume, through its
-  // effect's envelope (a gain per channel, straight lines between [seconds, left, right]
-  // points). Browsers start audio only after a click or a key.
+  // keyframe's span and no longer than their repeats; Stop stops the sound. Each is heard at its
+  // layers' volume, through its effect's envelope (a gain per channel, straight lines between
+  // [seconds, left, right] points), and plays the part between its in and out points ([in, out,
+  // offset into the first play], seconds) when it has them. Browsers start audio only after a
+  // click or a key.
   let audio = null;
   const buffers = [];
   const voices = [];
@@ -727,7 +729,7 @@
   }
   function play(sounds) {
     if (!audio || audio.state !== "running") return;
-    for (const [i, sync, repeat, loop, span, gain, env] of sounds) {
+    for (const [i, sync, repeat, loop, span, gain, env, part] of sounds) {
       const b = buffers[i];
       const playing = voices.filter((v) => v.sound === i && v.end > audio.currentTime);
       if (sync === "stop") {
@@ -735,6 +737,12 @@
         continue;
       }
       if (!b || (sync === "start" && playing.length)) continue;
+      // The part it plays, inside the sound as the browser decoded it.
+      const from = part ? Math.min(Math.max(part[0], 0), b.duration) : 0;
+      const to = part ? Math.min(Math.max(part[1], from), b.duration) : b.duration;
+      const once = to - from;
+      if (!(once > 0)) continue;
+      const lead = part ? Math.min(Math.max(part[2], 0), once) : 0;
       const src = audio.createBufferSource();
       src.buffer = b;
       const t = audio.currentTime;
@@ -762,10 +770,14 @@
       volume.gain.value = gain === undefined || gain === null ? 1 : gain;
       out.connect(volume);
       volume.connect(audio.destination);
-      let end = t + b.duration * Math.max(repeat, 1);
-      if (sync === "stream") end = t + span / movie.stage.fps;
-      src.loop = loop || repeat > 1 || sync === "stream";
-      src.start(t);
+      let end = t + once * Math.max(repeat, 1) - lead;
+      if (sync === "stream") end = loop ? t + span / movie.stage.fps : Math.min(end, t + span / movie.stage.fps);
+      src.loop = loop || repeat > 1;
+      if (src.loop && part) {
+        src.loopStart = from;
+        src.loopEnd = to;
+      }
+      src.start(t, from + lead);
       if (!loop || sync === "stream") src.stop(end);
       voices.push({ sound: i, src: src, end: loop && sync !== "stream" ? Infinity : end });
     }

@@ -20,6 +20,7 @@ pub mod camera;
 pub mod data;
 mod filter;
 mod easing;
+mod effects;
 mod eval;
 pub mod field;
 mod hints;
@@ -30,6 +31,7 @@ pub mod path_table;
 pub mod width;
 pub mod stroke_style;
 pub mod player;
+pub mod primitive;
 pub mod publish;
 pub mod html_text;
 pub mod rich_text;
@@ -43,6 +45,7 @@ pub use filter::{Channel, FILTER_PARAMS, Filter, FilterColor, FilterEntry, Filte
 pub use bitmap::{Bitmap, BitmapId, ImageError, MAX_BITMAP_EDGE, Pixels, base64_decode, base64_encode, decode_png, image_to_png};
 pub use easing::{CustomEase, EaseDir, EaseFamily, EasePoint, Easing, Handle, MAX_EASE_NAME, MAX_EASE_POINTS, MAX_EASE_SAMPLES, MAX_EASE_Y, MAX_SAVED_EASES, SampledEase, SavedEase, ease_name};
 pub use color_effect::{ADVANCED_ADD, ADVANCED_MUL, ColorEffect, ColorStyle, ColorTransform};
+pub use effects::{Effects, LayerLook, MAX_EFFECT_FILTERS, takes_effects};
 pub use hints::{HINT_TOLERANCE, HintSide, MAX_SHAPE_HINTS, ShapeHint, hint_index, hint_letter, nearest_outline, placed_on, shapes_centre};
 pub use library::{FolderId, LibraryEntry, LibraryFolder, LibraryItem, LibraryTree, NameError};
 pub use motion::{KeyRef, MotionTween, OnPath, PROPERTIES, Pin, PinError, Property, PropertyKey, Props, Track, filter_properties, motion_path, own_value};
@@ -510,18 +513,23 @@ pub struct Shape {
     /// path is the bent outline; the warp keeps the outline as drawn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warp: Option<Arc<warp::Warp>>,
+    /// What a Rectangle or Oval Primitive was drawn with (ADR 0142). Read it through
+    /// [`Shape::live_primitive`]: it counts only while the path still is the outline it draws.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primitive: Option<primitive::Primitive>,
 }
 
 impl PartialEq for Shape {
     fn eq(&self, o: &Shape) -> bool {
         // Every field is named here, so a new one cannot be left out: a field this missed
         // would make an edit to it alone look like no change (no undo step, no redraw).
-        let Shape { path, fill, stroke, fill_rule, merge, warp } = self;
+        let Shape { path, fill, stroke, fill_rule, merge, warp, primitive } = self;
         arc_eq(path, &o.path)
             && *fill == o.fill
             && *stroke == o.stroke
             && *fill_rule == o.fill_rule
             && *merge == o.merge
+            && *primitive == o.primitive
             && match (warp, &o.warp) {
                 (Some(a), Some(b)) => arc_eq(a, b),
                 (None, None) => true,
@@ -532,11 +540,17 @@ impl PartialEq for Shape {
 
 impl Shape {
     pub fn filled(path: Path, fill: Paint) -> Shape {
-        Shape { path: Arc::new(path), fill: Some(fill), stroke: None, fill_rule: FillRule::NonZero, merge: false, warp: None }
+        Shape { path: Arc::new(path), fill: Some(fill), stroke: None, fill_rule: FillRule::NonZero, merge: false, warp: None, primitive: None }
     }
     pub fn with_stroke(mut self, color: Rgba, width: f32) -> Shape {
         self.stroke = Some(Stroke::new(color, width));
         self
+    }
+    /// The Rectangle or Oval Primitive this shape still is (ADR 0142): a drawing object whose
+    /// outline is the one its parameters draw. An outline edited since, a raw shape or a warped
+    /// one is an ordinary shape, whatever parameters it still carries.
+    pub fn live_primitive(&self) -> Option<primitive::Primitive> {
+        self.primitive.filter(|p| !self.merge && self.warp.is_none() && p.draws(&self.path))
     }
 }
 
@@ -1309,19 +1323,24 @@ pub struct Keyframe {
     /// On an armature layer: the joint angles this keyframe poses the armature with (ADR 0043).
     #[serde(default, skip_serializing_if = "Pose::is_empty")]
     pub pose: Pose,
+    /// A colour effect, a blend mode and filters for everything the layer draws over this
+    /// keyframe's span (ADR 0141); a classic or shape tween carries them to the next keyframe's.
+    /// Read through [`Timeline::layer_look`].
+    #[serde(default, skip_serializing_if = "Effects::is_none")]
+    pub effects: Effects,
 }
 
 impl PartialEq for Keyframe {
     fn eq(&self, o: &Keyframe) -> bool {
         // Every field is named, so a new one cannot be left out (as in `Shape::eq`).
-        let Keyframe { start, duration, elements, tween, motion, hints, label, sound, script, pose } = self;
-        *start == o.start && *duration == o.duration && *tween == o.tween && *motion == o.motion && *hints == o.hints && *label == o.label && *sound == o.sound && *script == o.script && *pose == o.pose && arcs_eq(elements, &o.elements)
+        let Keyframe { start, duration, elements, tween, motion, hints, label, sound, script, pose, effects } = self;
+        *start == o.start && *duration == o.duration && *tween == o.tween && *motion == o.motion && *hints == o.hints && *label == o.label && *sound == o.sound && *script == o.script && *pose == o.pose && *effects == o.effects && arcs_eq(elements, &o.elements)
     }
 }
 
 impl Keyframe {
     pub fn new(start: u32, duration: u32) -> Self {
-        Keyframe { start, duration: duration.max(1), elements: Vec::new(), tween: None, motion: None, hints: Vec::new(), label: String::new(), sound: None, script: None, pose: Pose::default() }
+        Keyframe { start, duration: duration.max(1), elements: Vec::new(), tween: None, motion: None, hints: Vec::new(), label: String::new(), sound: None, script: None, pose: Pose::default(), effects: Effects::default() }
     }
     /// Mutable access to the elements whose ids satisfy `pick`, cloning only those.
     pub fn elements_mut_where(&mut self, mut pick: impl FnMut(ElementId) -> bool) -> Vec<&mut Element> {
@@ -1430,6 +1449,12 @@ pub struct Layer {
     /// artwork, never in the movie or an export. Its pictures are not in the document.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video: Option<Arc<video::VideoRef>>,
+    /// A colour effect, a blend mode and filters for everything the layer draws, on every
+    /// frame (ADR 0141), in the movie and every export. Read through
+    /// [`Timeline::layer_look`]; only a layer that draws artwork takes them
+    /// ([`takes_effects`]).
+    #[serde(default, skip_serializing_if = "Effects::is_none")]
+    pub effects: Effects,
 }
 
 /// How a mask layer's artwork reveals the layers it masks (ADR 0070).
@@ -1508,7 +1533,7 @@ pub const MAX_LAYER_HEIGHT: u8 = 3;
 impl PartialEq for Layer {
     fn eq(&self, o: &Layer) -> bool {
         // Every field is named, so a new one cannot be left out (as in `Shape::eq`).
-        let Layer { id, name, kind, parent, visible, locked, outline, color, onion, height_rows, keyframes, depth, depth_keys, attached, volume, muted, armature, mask_mode, opacity, rig_parent, video } = self;
+        let Layer { id, name, kind, parent, visible, locked, outline, color, onion, height_rows, keyframes, depth, depth_keys, attached, volume, muted, armature, mask_mode, opacity, rig_parent, video, effects } = self;
         *id == o.id
             && *name == o.name
             && *kind == o.kind
@@ -1528,6 +1553,7 @@ impl PartialEq for Layer {
             && opacity.to_bits() == o.opacity.to_bits()
             && *rig_parent == o.rig_parent
             && *video == o.video
+            && *effects == o.effects
             && match (armature, &o.armature) {
                 (Some(a), Some(b)) => arc_eq(a, b),
                 (a, b) => a.is_none() && b.is_none(),
@@ -1567,6 +1593,7 @@ impl Layer {
             opacity: 1.0,
             rig_parent: None,
             video: None,
+            effects: Effects::default(),
         }
     }
     /// The layer's own opacity, `0..=1` whatever a file says (not a number: opaque).

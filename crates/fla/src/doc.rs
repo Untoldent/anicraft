@@ -537,8 +537,8 @@ fn frame_script(text: &str, ctx: &mut Ctx) -> Option<FrameScript> {
 
 /// The sound on a keyframe, as the XFL importer reads a frame's `soundName`: its sync (by
 /// Flash's menu order, 0 event, 1 start, 2 stop, 3 stream; only stream is in the corpus),
-/// repeats and envelope (time in samples at 44.1 kHz, levels `0..=32768`). In and out points
-/// are reported (played whole), as there.
+/// repeats, envelope (time in samples at 44.1 kHz, levels `0..=32768`) and in and out points
+/// (samples at 44.1 kHz too; ADR 0140).
 fn frame_sound(frame: &archive::FrameRec, ctx: &mut Ctx) -> Option<FrameSound> {
     let Some(&id) = ctx.sounds.get(&frame.sound) else {
         ctx.report.skip("frame sounds whose sound isn't in the file");
@@ -571,7 +571,11 @@ fn frame_sound(frame: &archive::FrameRec, ctx: &mut Ctx) -> Option<FrameSound> {
         fs.effect = SoundEffect::Custom(anicraft_doc::sound::clean_points(&points));
     }
     if frame.in_point != 0 || frame.out_point != archive::NO_OUT_POINT {
-        ctx.report.skip("sound in and out points (played whole)");
+        let out = (frame.out_point != archive::NO_OUT_POINT).then(|| f64::from(frame.out_point));
+        let set = ctx.doc.sound(id).map(|s| (s.rate, s.frames)).is_some_and(|(rate, total)| fs.set_points_44k(f64::from(frame.in_point), out, rate, total));
+        if !set {
+            ctx.report.skip("sound in and out points that leave nothing to play (played whole)");
+        }
     }
     Some(fs)
 }
@@ -606,7 +610,7 @@ fn pair_hints(layer: &mut Layer, raw: &HashMap<u32, Vec<archive::HintRec>>, repo
 /// one for everything, or one per property group.
 fn easing(frame: &archive::FrameRec, report: &mut Report) -> (Easing, Vec<(EaseGroup, Easing)>) {
     let acc = (frame.ease as f32).clamp(-100.0, 100.0);
-    let classic = if acc == 0.0 { Easing::Linear } else { Easing::Classic(acc) };
+    let classic = Easing::from_flash_acceleration(acc);
     if frame.eases.iter().all(Vec::is_empty) {
         return (classic, Vec::new());
     }
@@ -677,7 +681,7 @@ fn element(graph: &Graph, n: usize, ctx: &mut Ctx, out: &mut Vec<Arc<Element>>, 
                 ctx.report.skip("instances of missing bitmaps");
                 return;
             };
-            let shape = Shape { path: Arc::new(Path::rect(0.0, 0.0, w, h)), fill: Some(Paint::Bitmap { bitmap, repeat: false, matrix: anicraft_geom::Affine::IDENTITY }), stroke: None, fill_rule: FillRule::NonZero, merge: false, warp: None };
+            let shape = Shape { path: Arc::new(Path::rect(0.0, 0.0, w, h)), fill: Some(Paint::Bitmap { bitmap, repeat: false, matrix: anicraft_geom::Affine::IDENTITY }), stroke: None, fill_rule: FillRule::NonZero, merge: false, warp: None, primitive: None };
             out.push(Arc::new(Element { id: ElementId(ctx.doc.alloc_id()), name: String::new(), transform: b.matrix, color: ColorEffect::default(), kind: ElementKind::Shape(shape) }));
             ctx.report.keep("bitmap instances");
         }

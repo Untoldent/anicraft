@@ -534,13 +534,13 @@ impl ShapeRecord {
             let Some(paint) = paint else { continue };
             let path = fill_loops(segs);
             if !path.is_empty() {
-                out.push(Shape { path: Arc::new(path), fill: Some(paint.clone()), stroke: None, fill_rule: FillRule::EvenOdd, merge: false, warp: None });
+                out.push(Shape { path: Arc::new(path), fill: Some(paint.clone()), stroke: None, fill_rule: FillRule::EvenOdd, merge: false, warp: None, primitive: None });
             }
         }
         for (stroke, segs) in self.strokes.iter().zip(&stroke_segs) {
             let path = stroke_run(segs.iter().copied());
             if !path.is_empty() {
-                out.push(Shape { path: Arc::new(path), fill: None, stroke: Some(stroke.clone()), fill_rule: FillRule::NonZero, merge: false, warp: None });
+                out.push(Shape { path: Arc::new(path), fill: None, stroke: Some(stroke.clone()), fill_rule: FillRule::NonZero, merge: false, warp: None, primitive: None });
             }
         }
         out

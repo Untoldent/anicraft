@@ -1,33 +1,14 @@
 //! Build-time channel is distinct from a launch selector. A runtime environment cannot promote a
 //! stable build.
-use crate::launch_profile::Profile;
-use std::ffi::OsString;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BuildFlavor {
-    Stable,
-    NightlyV1,
-}
+pub use craft_nightly::BuildFlavor;
 
 pub const COMPILED: BuildFlavor = if cfg!(anicraft_nightly_v1) { BuildFlavor::NightlyV1 } else { BuildFlavor::Stable };
-
-pub fn require_profile(flavor: BuildFlavor, profile: &Profile) -> Result<(), String> {
-    match (flavor, profile.is_nightly()) {
-        (BuildFlavor::NightlyV1, false) => Err(tr!("Open AniCraft Nightly from ArtCraft Launcher").into()),
-        (BuildFlavor::Stable, true) => Err(tr!("This is a stable AniCraft build; nightly-v1 requires the nightly build").into()),
-        _ => Ok(()),
-    }
-}
 
 /// Whether a refusal should be shown in a native dialog: only a nightly desktop launch has no
 /// console to print it on.
 pub fn needs_native_error(flavor: BuildFlavor, desktop_session: bool) -> bool {
     desktop_session && flavor == BuildFlavor::NightlyV1
-}
-
-/// `--version` / `-V` on their own.
-pub fn version_query(args: &[OsString]) -> bool {
-    matches!(args, [arg] if arg == "--version" || arg == "-V")
 }
 
 /// The line `--version` prints; the Nightly build answers in the Launcher's own form.
@@ -41,6 +22,11 @@ pub fn version(flavor: BuildFlavor, stable: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::launch_profile;
+    use craft_nightly::Profile;
+    use std::ffi::OsString;
+    use std::path::Path;
+
     #[test]
     fn only_a_nightly_desktop_refusal_requests_a_native_dialog() {
         assert!(needs_native_error(BuildFlavor::NightlyV1, true));
@@ -50,28 +36,40 @@ mod tests {
     }
 
     #[test]
-    fn nightly_build_without_a_profile_is_refused_before_startup() {
-        let started = std::cell::Cell::new(false);
-        let result = require_profile(BuildFlavor::NightlyV1, &Profile::Stable).map(|()| started.set(true));
-        assert!(result.unwrap_err().contains("ArtCraft Launcher"));
-        assert!(!started.get());
+    fn direct_nightly_launch_self_isolates_into_canonical_profile_root() {
+        let expected_root = craft_nightly::canonical_profile_root("anicraft").unwrap();
+        let launch = launch_profile::parse_startup(BuildFlavor::NightlyV1, [OsString::from("walk.anicraft")]).unwrap();
+        assert_eq!(launch.profile, Profile::NightlyV1(expected_root));
+        assert!(launch.profile.is_nightly());
+        assert_eq!(launch.passthrough_args, vec![OsString::from("walk.anicraft")]);
     }
 
     #[test]
-    fn stable_and_nightly_flavors_accept_only_their_own_profile() {
-        let nightly = Profile::NightlyV1(std::path::PathBuf::from("already validated root"));
-        assert!(require_profile(BuildFlavor::Stable, &Profile::Stable).is_ok());
-        assert!(require_profile(BuildFlavor::Stable, &nightly).is_err());
-        assert!(require_profile(BuildFlavor::NightlyV1, &nightly).is_ok());
+    fn stable_and_nightly_flavors_enforce_channel_boundaries() {
+        let stable = launch_profile::parse_startup(BuildFlavor::Stable, [OsString::from("walk.anicraft")]).unwrap();
+        assert_eq!(stable.profile, Profile::Stable);
+        assert!(!stable.profile.is_nightly());
+
+        let root = if cfg!(windows) { Path::new(r"C:\NightlyData\profiles\anicraft") } else { Path::new("/nightly-data/profiles/anicraft") };
+        let launcher_args = craft_nightly::launch_arguments(root, &[]);
+        assert!(matches!(
+            launch_profile::parse_startup(BuildFlavor::Stable, launcher_args.clone()),
+            Err(craft_nightly::ProfileError::NightlyFlagsInStableBuild)
+        ));
+
+        let nightly = launch_profile::parse_startup(BuildFlavor::NightlyV1, launcher_args).unwrap();
+        assert_eq!(nightly.profile, Profile::NightlyV1(root.to_path_buf()));
     }
 
     #[test]
     fn nightly_version_query_is_unambiguous_and_never_reinterprets_file_arguments() {
         assert_eq!(version(BuildFlavor::Stable, "0.3.0"), "0.3.0");
         assert_eq!(version(BuildFlavor::NightlyV1, "0.3.0"), "0.3.0 (nightly-v1)");
-        assert!(version_query(&["--version".into()]));
-        assert!(version_query(&["-V".into()]));
-        assert!(!version_query(&["--".into(), "--version".into()]));
-        assert!(!version_query(&[]));
+        assert!(launch_profile::parse_startup(BuildFlavor::NightlyV1, [OsString::from("--version")]).unwrap().is_version_query());
+        assert!(launch_profile::parse_startup(BuildFlavor::NightlyV1, [OsString::from("-V")]).unwrap().is_version_query());
+        assert!(
+            !launch_profile::parse_startup(BuildFlavor::NightlyV1, [OsString::from("--"), OsString::from("--version")]).unwrap().is_version_query()
+        );
+        assert!(!launch_profile::parse_startup(BuildFlavor::NightlyV1, std::iter::empty()).unwrap().is_version_query());
     }
 }

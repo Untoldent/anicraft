@@ -108,6 +108,14 @@ allow = ["MPL-2.0"]
 crate = "jpeg-encoder"
 allow = ["IJG"]
 
+# MPL-2.0 for a third-party crate used unmodified is allowed by the Craft licence standard
+# (craft-contrib standards/licences.md, "MPL-2.0"). option-ext (a few lines extending Option) comes
+# in through `dirs`, which craft-control's agents code uses to find the Documents folder for the
+# default agent folder. Its source is linked from ATTRIBUTION.md.
+[[licenses.exceptions]]
+crate = "option-ext"
+allow = ["MPL-2.0"]
+
 [licenses.private]
 # Our own workspace crates are MIT OR Apache-2.0 (checked by `cargo deny` like any other crate).
 ignore = false
@@ -122,7 +130,11 @@ allow-wildcard-paths = true
 unknown-registry = "deny"
 unknown-git = "deny"
 # Shared updater implementation, pinned to a reviewed commit in Cargo.toml.
-allow-git = ["https://github.com/storytold/craft-libs"]
+# The egui family and winit on the storytold forks craft-libs builds on, pinned by rev in
+# Cargo.toml's [patch.crates-io].
+# craft-ai-integrations: the ArtCraft Launcher's app list, read by craft-control's agents code.
+# vectorcraft: the geometry crates craft-svg builds on (craft-libs pins them by rev).
+allow-git = ["https://github.com/storytold/craft-libs", "https://github.com/storytold/craft-ai-integrations", "https://github.com/storytold/vectorcraft.git", "https://github.com/storytold/egui.git", "https://github.com/storytold/winit.git"]
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 
 [advisories]

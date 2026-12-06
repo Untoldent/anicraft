@@ -288,6 +288,34 @@ Envelope** window shows each channel's waveform with its volume line:
 Times can read in frames or seconds, and you can zoom in, out or fit the whole sound. Editing a
 preset turns it into **Custom**.
 
+### In and out points
+
+A keyframe doesn't have to play all of its sound. In **Edit Envelope**, the strip between the
+two channels holds two handles, the **in point** and the **out point**:
+
+1. Drag the in handle to the right to cut the start of the sound, and the out handle to the
+   left to cut its end. The part cut away stays in view, drawn faint, so you can drag a
+   handle back out.
+2. Or type the points in the **In** and **Out** fields under the channels.
+3. **Whole Sound** puts both back at the sound's start and end.
+
+The sound in the Library is untouched: the points belong to this keyframe, and another
+keyframe can play another part of the same sound. A sound that repeats or loops repeats the
+part between the points. A volume curve of your own stays on the audio you drew it over when
+you move the in point. **Properties** shows the part under **Plays**.
+
+### Split Audio
+
+To cut a sound in two, put the playhead where the cut should be, right-click the frames and
+choose **Split Audio** (it is also in **Modify › Timeline** and in **Properties**). A keyframe
+appears at the playhead and the sound carries on from it, so the movie sounds as it did; each
+half now has its own settings, and you can move, trim or fade one without the other.
+
+Split Audio works on **Stream** sounds, which follow their frames. An Event sound plays on
+whatever its frames do, so there is nothing at the playhead to cut: set its Sync to Stream
+first. A sound that repeats or loops goes on repeating after the cut, and a fade is divided
+between the two halves.
+
 ### Layer volume and mute
 
 A layer that holds sounds has a **Volume** (0–100 %) and **Mute** in **Properties**, and a
@@ -431,14 +459,17 @@ first play.
 
 * **File › Export › Export Audio…** writes the soundtrack as a WAV file.
 * **Export Video…** includes the soundtrack.
-* The HTML canvas page plays the sounds, with their envelopes and volumes.
+* The HTML canvas page plays the sounds, with their envelopes, volumes and in and out points.
 
 Lottie animations carry no sound. See [Exporting and Publish](exporting-and-publish.md).
 
 ## Not yet
 
-* Picking a colour from a bitmap's pixels with the Eyedropper.
+* Picking a colour from a bitmap's pixels with the Eyedropper tool (it picks up whole fills).
+  The eyedropper of an open colour picker does take the colour of a pixel: see
+  [Choosing colours](drawing.md#choosing-colours).
 * Panning beyond what the envelope does.
+* Split Audio on an Event sound.
 * Convert Audio to Keyframes on the camera or an armature layer, a filter's values, or with a
   classic tween between the keys; the sound's own effect (a fade) isn't counted in its
   loudness.

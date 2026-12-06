@@ -15,9 +15,9 @@ repository = "https://github.com/storytold/AniCraft"
 rust-version = "1.95"
 
 [workspace.dependencies]
-craft-video = { git = "https://github.com/storytold/craft-libs", rev = "fd91be74f078d7062945ff6512cf65afea0c73ac", default-features = false, features = ["screen-video"] }
-craft-palette = { git = "https://github.com/storytold/craft-libs", rev = "de97c35f2b2af01c62371647e57a6affeab456fd" }
-craft-lottie = { git = "https://github.com/storytold/craft-libs", rev = "83cb1133dd2bdd0d655ba2300f88863f0f53db0b" }
+craft-video = { git = "https://github.com/storytold/craft-libs", rev = "dd63284c27a3d4592c2f6f7ad2c5c841a018004f", default-features = false, features = ["screen-video"] }
+craft-palette = { git = "https://github.com/storytold/craft-libs", rev = "dd63284c27a3d4592c2f6f7ad2c5c841a018004f" }
+craft-lottie = { git = "https://github.com/storytold/craft-libs", rev = "dd63284c27a3d4592c2f6f7ad2c5c841a018004f" }
 anicraft-geom = { path = "crates/geom" }
 anicraft-doc = { path = "crates/doc" }
 anicraft-render = { path = "crates/render" }
@@ -27,32 +27,39 @@ anicraft-fla = { path = "crates/fla" }
 anicraft-xml = { path = "crates/xml" }
 anicraft-flamedia = { path = "crates/flamedia" }
 anicraft-svg = { path = "crates/svg" }
+anicraft-lottie = { path = "crates/lottie" }
 anicraft-text = { path = "crates/text" }
 anicraft-plugins = { path = "crates/plugins" }
 anicraft-audio = { path = "crates/audio" }
 anicraft-gpu = { path = "crates/gpu" }
 anicraft-guide = { path = "crates/guide" }
-craft-anicraft-format = { git = "https://github.com/storytold/craft-libs", rev = "08da5e1486ee640de1d2cccd8fe8dd32b1d3b62c" }
-craft-svg = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "d20a82481b1f7b1d32c818b19c620338af9755d3", default-features = false }
-craft-mime = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "f0f4758c01581d79577b9bf5046c06f4e77b1f18" }
-craft-html = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "f0f4758c01581d79577b9bf5046c06f4e77b1f18", default-features = false }
-craft-audio = { git = "https://github.com/storytold/craft-libs", rev = "e2bf53f2bdba4828e21097774a568ed9c74b0004", default-features = false, features = ["decode", "pcm-encode"] }
-craft-gif = { git = "https://github.com/storytold/craft-libs", rev = "f0f4758c01581d79577b9bf5046c06f4e77b1f18" }
-# Isolate the already-merged APNG container from the existing raster-codec pin.
-craft-apng-container = { package = "craft-image-codecs", version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "55b1d7f3c598b600a130ae63f4a40334a230ae7b", default-features = false }
-craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "f0f4758c01581d79577b9bf5046c06f4e77b1f18" }
-craft-webp = { git = "https://github.com/storytold/craft-libs", rev = "0c144b7d983899d4b5b281046dd03a8b1ab35fbb" }
-craft-xfl = { git = "https://github.com/storytold/craft-libs", rev = "b67b9f90c50091a3090f93fa054c34e409edba11" }
+craft-anicraft-format = { git = "https://github.com/storytold/craft-libs", rev = "dd63284c27a3d4592c2f6f7ad2c5c841a018004f" }
+craft-svg = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "dd63284c27a3d4592c2f6f7ad2c5c841a018004f", default-features = false }
+craft-mime = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "dd63284c27a3d4592c2f6f7ad2c5c841a018004f" }
+craft-html = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "dd63284c27a3d4592c2f6f7ad2c5c841a018004f", default-features = false }
+craft-audio = { git = "https://github.com/storytold/craft-libs", rev = "dd63284c27a3d4592c2f6f7ad2c5c841a018004f", default-features = false, features = ["decode", "pcm-encode"] }
+craft-gif = { git = "https://github.com/storytold/craft-libs", rev = "dd63284c27a3d4592c2f6f7ad2c5c841a018004f" }
+craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "dd63284c27a3d4592c2f6f7ad2c5c841a018004f" }
+craft-webp = { git = "https://github.com/storytold/craft-libs", rev = "dd63284c27a3d4592c2f6f7ad2c5c841a018004f" }
+craft-xfl = { git = "https://github.com/storytold/craft-libs", rev = "dd63284c27a3d4592c2f6f7ad2c5c841a018004f" }
 # Delimited text (CSV, TSV) for data tables (ADR 0118): encoding and delimiter detection and a
 # bounded record parser. The same reviewed commit as craft-mime and craft-gif.
-craft-csv = { git = "https://github.com/storytold/craft-libs", rev = "f0f4758c01581d79577b9bf5046c06f4e77b1f18" }
-craft-xml = { git = "https://github.com/storytold/craft-libs", rev = "b67b9f90c50091a3090f93fa054c34e409edba11" }
+craft-csv = { git = "https://github.com/storytold/craft-libs", rev = "dd63284c27a3d4592c2f6f7ad2c5c841a018004f" }
+craft-xml = { git = "https://github.com/storytold/craft-libs", rev = "dd63284c27a3d4592c2f6f7ad2c5c841a018004f" }
 # The compound binary container ([MS-CFB]) of legacy Flash 8–CS4 .fla files (ADR 0120). The same
 # reviewed commit as craft-xfl and craft-xml.
-craft-cfb = { git = "https://github.com/storytold/craft-libs", rev = "b67b9f90c50091a3090f93fa054c34e409edba11" }
+craft-cfb = { git = "https://github.com/storytold/craft-libs", rev = "dd63284c27a3d4592c2f6f7ad2c5c841a018004f" }
+# Adobe Photoshop PSD/PSB reader for Import to Stage.
+craft-psd = { git = "https://github.com/storytold/craft-libs", rev = "dd63284c27a3d4592c2f6f7ad2c5c841a018004f" }
 # The Unicode bidi algorithm (UAX #9) for text that mixes directions (ADR 0130): only the `bidi`
 # module, which brings unicode-bidi and unicode-bidi-mirroring (both MIT OR Apache-2.0).
-craft-text = { git = "https://github.com/storytold/craft-libs", rev = "f0f4758c01581d79577b9bf5046c06f4e77b1f18", default-features = false, features = ["bidi"] }
+craft-text = { git = "https://github.com/storytold/craft-libs", rev = "dd63284c27a3d4592c2f6f7ad2c5c841a018004f", default-features = false, features = ["bidi"] }
+# Agents in the open window (docs/mcp.md): the ArtCraft Launcher's switch, the connection file and
+# the CLI's live client (craft-control), the window's link host and the control client
+# (craft-automation), and the window handle the link host takes (craft-ui).
+craft-control = { git = "https://github.com/storytold/craft-libs", rev = "dd63284c27a3d4592c2f6f7ad2c5c841a018004f", features = ["agents"] }
+craft-automation = { git = "https://github.com/storytold/craft-libs", rev = "dd63284c27a3d4592c2f6f7ad2c5c841a018004f", features = ["agents"] }
+craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "dd63284c27a3d4592c2f6f7ad2c5c841a018004f" }
 # The GPU stage (ADR 0019) uses the wgpu that eframe's egui-wgpu brings, with the same
 # (default) features, so the tree keeps one wgpu build.
 wgpu = "30"
@@ -141,7 +148,12 @@ anicraft-guide.workspace = true
 # The live control port and the tools it serves (ADR 0104): the same dispatcher as the
 # headless MCP server, so live and headless never drift.
 anicraft-cli = { path = "crates/cli" }
-craft-update = { git = "https://github.com/storytold/craft-libs", rev = "6ac2a6a34ae83fc0f0bfb25a569ba6388b72266a" }
+# Agents in the open window while the ArtCraft Launcher's switch names AniCraft (src/agents.rs).
+craft-automation = { workspace = true, features = ["ui"] }
+craft-control.workspace = true
+craft-ui.workspace = true
+craft-nightly = { git = "https://github.com/storytold/craft-libs", rev = "dd63284c27a3d4592c2f6f7ad2c5c841a018004f" }
+craft-update = { git = "https://github.com/storytold/craft-libs", rev = "dd63284c27a3d4592c2f6f7ad2c5c841a018004f" }
 
 eframe = { workspace = true, features = ["links"] }
 rfd.workspace = true
@@ -184,7 +196,7 @@ js-sys = "0.3"
 cpal = { version = "0.18", optional = true, features = ["wasm-bindgen"] }
 # In the browser the page's language (navigator.languages) is the system's.
 sys-locale = { version = "0.3", features = ["js"] }
-web-sys = { version = "0.3", features = ["BeforeUnloadEvent", "Blob", "BlobPropertyBag", "CssStyleDeclaration", "DomRect", "DragEvent", "Document", "Element", "Event", "EventTarget", "File", "FileList", "HtmlAnchorElement", "HtmlCanvasElement", "HtmlElement", "HtmlInputElement", "MediaQueryList", "Navigator", "Storage", "Url", "Window", "console"] }
+web-sys = { version = "0.3", features = ["BeforeUnloadEvent", "Blob", "BlobPropertyBag", "CssStyleDeclaration", "DomRect", "DragEvent", "Document", "Element", "Event", "EventTarget", "File", "FileList", "HtmlAnchorElement", "HtmlCanvasElement", "HtmlElement", "HtmlInputElement", "KeyboardEvent", "MediaQueryList", "Navigator", "Storage", "Url", "Window", "console"] }
 
 [dev-dependencies]
 # Plug-in fixtures for the shell's plug-in tests, in WebAssembly text (Apache-2.0 WITH
@@ -197,6 +209,20 @@ winresource = "0.1"
 
 [lints]
 workspace = true
+
+# The egui family and winit on the storytold forks craft-libs builds on (craft-libs' own
+# [patch.crates-io]): the shared Agents page and link host draw with craft-ui, which needs them.
+[patch.crates-io]
+ecolor = { git = "https://github.com/storytold/egui.git", rev = "861d60a65c50850e995bbb3dcee7c1f3b06815f6" }
+emath = { git = "https://github.com/storytold/egui.git", rev = "861d60a65c50850e995bbb3dcee7c1f3b06815f6" }
+epaint = { git = "https://github.com/storytold/egui.git", rev = "861d60a65c50850e995bbb3dcee7c1f3b06815f6" }
+epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "861d60a65c50850e995bbb3dcee7c1f3b06815f6" }
+egui = { git = "https://github.com/storytold/egui.git", rev = "861d60a65c50850e995bbb3dcee7c1f3b06815f6" }
+egui-winit = { git = "https://github.com/storytold/egui.git", rev = "861d60a65c50850e995bbb3dcee7c1f3b06815f6" }
+egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "861d60a65c50850e995bbb3dcee7c1f3b06815f6" }
+egui_glow = { git = "https://github.com/storytold/egui.git", rev = "861d60a65c50850e995bbb3dcee7c1f3b06815f6" }
+eframe = { git = "https://github.com/storytold/egui.git", rev = "861d60a65c50850e995bbb3dcee7c1f3b06815f6" }
+winit = { git = "https://github.com/storytold/winit.git", rev = "0dfcec0eb62fda5904137a63a6dd0c3d83295f45" }
 
 # ----- build profiles: biased for disk space, then time (docs/development.md › Build footprint) --
 

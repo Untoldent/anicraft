@@ -7,6 +7,11 @@
 use crate::platform::{APP_ID, filters};
 use std::path::Path;
 
+/// Extensions the Open dialog offers that the installers don't claim from the OS: most `.json`
+/// files are not animations, so "Open with" would list AniCraft for every one. A Lottie `.json`
+/// opens from the dialog or by dropping it; a `.lottie` archive is claimed (ADR 0146).
+const OPENED_NOT_CLAIMED: &[&str] = &["json"];
+
 fn read(rel: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())).replace("\r\n", "\n")
@@ -52,7 +57,7 @@ fn every_openable_document_type_is_registered() {
     let plist = read("packaging/macos/Info.plist.in");
     let mime = read(&format!("packaging/linux/{APP_ID}.mime.xml"));
     let desktop_types = desktop_value(&read(&format!("packaging/linux/{APP_ID}.desktop")), "MimeType").unwrap_or_default();
-    for ext in extensions {
+    for ext in extensions.iter().filter(|e| !OPENED_NOT_CLAIMED.contains(e)) {
         assert!(wxs.contains(&format!("SupportedTypes\" Name=\".{ext}\"")), "Windows: .{ext} is not in Open with");
         assert!(plist.contains(&format!("<array><string>{ext}</string></array>")), "macOS: .{ext} has no type declaration");
         let glob = format!("<glob pattern=\"*.{ext}\"");

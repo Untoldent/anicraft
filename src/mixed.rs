@@ -24,6 +24,8 @@ pub struct Mixed {
     pub looping: bool,
     pub first_frame: bool,
     pub fill: bool,
+    /// Solid fill opacity (the Fill alpha row).
+    pub fill_alpha: bool,
     /// The bitmap a bitmap fill shows (Swap Bitmap).
     pub bitmap: bool,
     /// Stroke colour or width.
@@ -48,10 +50,21 @@ pub struct ColorMixed {
 }
 
 fn color_mixed(all: &[Arc<Element>]) -> ColorMixed {
+    colors_mixed(&all.iter().map(|e| e.color).collect::<Vec<_>>())
+}
+
+/// Which rows of a layer's or keyframe's effects differ across several layers (ADR 0141): the
+/// colour effect's rows, the blend mode, and the filters.
+pub fn effects_mixed(all: &[anicraft_engine::doc::Effects]) -> (ColorMixed, bool, bool) {
+    (colors_mixed(&all.iter().map(|e| e.color).collect::<Vec<_>>()), differ(all.iter().map(|e| e.blend)), differ(all.iter().map(|e| &e.filters)))
+}
+
+/// [`ColorMixed`] of colour effects, the first one's style deciding which rows show.
+pub fn colors_mixed(all: &[ColorEffect]) -> ColorMixed {
     let Some(first) = all.first() else { return ColorMixed::default() };
-    let style = first.color.style();
-    let seen: Vec<ColorEffect> = all.iter().map(|e| e.color.to_style(style)).collect();
-    let mut m = ColorMixed { style: differ(all.iter().map(|e| e.color.style())), ..ColorMixed::default() };
+    let style = first.style();
+    let seen: Vec<ColorEffect> = all.iter().map(|c| c.to_style(style)).collect();
+    let mut m = ColorMixed { style: differ(all.iter().map(ColorEffect::style)), ..ColorMixed::default() };
     match style {
         anicraft_engine::doc::ColorStyle::None => {}
         anicraft_engine::doc::ColorStyle::Alpha => m.alpha = differ_f32(seen.iter().map(ColorEffect::alpha)),
@@ -137,6 +150,10 @@ pub fn of(doc: &Document, all: &[Arc<Element>]) -> Mixed {
             _ => None,
         })),
         fill: differ(shapes.iter().map(|s| s.fill.as_ref())),
+        fill_alpha: differ_f32(shapes.iter().filter_map(|s| match s.fill {
+            Some(Paint::Solid(c)) => Some(c.sanitized().a),
+            _ => None,
+        })),
         bitmap: differ(shapes.iter().filter_map(|s| match &s.fill {
             Some(Paint::Bitmap { bitmap, .. }) => Some(*bitmap),
             _ => None,
@@ -337,9 +354,13 @@ mod tests {
         select(&mut s, &[r2]);
         run(&mut s, "element.set_fill", json!({"color": "#00ff00"}));
         select(&mut s, &[r1, r2]);
-        assert!(mixed(&s).fill);
+        assert!(mixed(&s).fill && !mixed(&s).fill_alpha);
+        select(&mut s, &[r2]);
+        run(&mut s, "element.set_fill", json!({"color": "#00ff0080"}));
+        select(&mut s, &[r1, r2]);
+        assert!(mixed(&s).fill && mixed(&s).fill_alpha);
         run(&mut s, "element.set_fill", json!({"color": "#0000ff"}));
-        assert!(!mixed(&s).fill);
+        assert!(!mixed(&s).fill && !mixed(&s).fill_alpha);
         // Fill on beside fill off is mixed.
         select(&mut s, &[r1]);
         run(&mut s, "element.set_fill", json!({"color": null}));

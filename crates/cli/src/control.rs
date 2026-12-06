@@ -186,6 +186,9 @@ fn fail(id: &Value, error: impl Into<String>) -> Value {
 /// The message when a tool call never got its turn.
 pub const BUSY: &str = "AniCraft was busy for 60 s (an edit in progress in the window, such as a drag, typing or a plug-in dialog), so this call was not run. Try again.";
 
+/// Where a tool call's answer goes: the control port's connection, or an agent's (`agents`).
+pub type Reply = Box<dyn FnOnce(Result<Value, String>) + Send>;
+
 /// A tool call waiting for the app's frame loop.
 pub struct Request {
     pub name: String,
@@ -193,10 +196,27 @@ pub struct Request {
     /// The folders the caller's commands may use; none at all when it sent none.
     roots: Arc<Roots>,
     deadline: Instant,
-    reply: Sender<Result<Value, String>>,
+    reply: Reply,
+    /// It came through the agents link (the ArtCraft Launcher's switch), not the control port.
+    agent: bool,
 }
 
 impl Request {
+    /// A call of the tool `name` that may use `roots` and must start before `deadline`; its
+    /// answer goes to `reply`.
+    pub fn new(name: String, arguments: Value, roots: Arc<Roots>, deadline: Instant, reply: Reply) -> Request {
+        Request { name, arguments, roots, deadline, reply, agent: false }
+    }
+    /// `self` marked as an agent's call through the agents link: the window refuses it, unrun,
+    /// once the link stops taking calls.
+    pub fn from_agent(mut self) -> Request {
+        self.agent = true;
+        self
+    }
+    /// Whether it came through the agents link.
+    pub fn is_agent(&self) -> bool {
+        self.agent
+    }
     /// Whether it can change the document (and so waits for the person's own gesture to end).
     pub fn changes_document(&self) -> bool {
         mcp::tool_changes_document(&self.name)
@@ -208,11 +228,11 @@ impl Request {
     /// Runs it on `host` and sends the answer; an expired request is refused instead.
     pub fn run<H: mcp::Host + ?Sized>(self, host: &mut H) {
         let result = if self.expired() { Err(BUSY.to_string()) } else { mcp::call_tool_in(host, &self.name, &self.arguments, Some(&self.roots)) };
-        let _ = self.reply.send(result);
+        (self.reply)(result);
     }
     /// Answers without running (the app is closing).
     pub fn refuse(self, why: &str) {
-        let _ = self.reply.send(Err(why.to_string()));
+        (self.reply)(Err(why.to_string()));
     }
 }
 
@@ -395,7 +415,10 @@ fn answer(line: &str, token: &str, tx: &Sender<Request>, wake: &Wake) -> (Value,
                 Err(e) => return (fail(id, e), true),
             };
             let (reply, rx) = channel();
-            let request = Request { name: name.to_string(), arguments, roots, deadline: Instant::now() + REQUEST_TIMEOUT, reply };
+            let reply: Reply = Box::new(move |result| {
+                let _ = reply.send(result);
+            });
+            let request = Request::new(name.to_string(), arguments, roots, Instant::now() + REQUEST_TIMEOUT, reply);
             if tx.send(request).is_err() {
                 return (fail(id, "AniCraft is closing"), false);
             }

@@ -201,11 +201,101 @@ fn the_xfl_corpus_plays_as_evaluated() {
     assert!(cases.len() >= 10);
     let (mut eased, mut frames) = (0, 0);
     for case in &cases {
-        let (e, f) = check(case, &corpus_doc(case), 0.5);
+        let doc = corpus_doc(case);
+        let (e, f) = check(case, &doc, 0.5);
+        if case == "bitmaps" {
+            // The 3 placed bitmap instances export as 2 deduplicated assets and 3 image layers;
+            // only the 2 bitmap fills remain reported.
+            let out = to_lottie_keyed(&doc, case, 0, doc.frame_count().saturating_sub(1), false, LottieKeys::Eased);
+            let v: Value = serde_json::from_str(&out.json).unwrap();
+            assert_eq!(v["assets"].as_array().unwrap().len(), 2, "deduplicated checker and sunset assets");
+            assert_eq!(v["layers"].as_array().unwrap().iter().filter(|l| l["ty"] == 2).count(), 3, "three placed bitmaps");
+            assert_eq!(out.report.get("bitmap fills (not exported yet)"), Some(&2), "{:?}", out.report);
+        } else if case == "video" {
+            // The video still is a placed bitmap and exports cleanly with no bitmap report line.
+            let out = to_lottie_keyed(&doc, case, 0, doc.frame_count().saturating_sub(1), false, LottieKeys::Eased);
+            assert!(out.report.is_empty(), "video still exports losslessly: {:?}", out.report);
+        }
         eased += e;
         frames += f;
     }
     println!("LOTTIE corpus: eased {eased} bytes, frame by frame {frames} bytes");
+}
+
+#[test]
+fn placed_bitmaps_play_as_evaluated_with_few_keys() {
+    use anicraft_engine::doc::{Bitmap, BitmapId, Layer, LayerKind, MaskMode};
+    // A 12×8 coloured checkerboard with a semi-transparent corner.
+    let mut rgba = Vec::with_capacity(12 * 8 * 4);
+    for y in 0..8u32 {
+        for x in 0..12u32 {
+            let odd = (x / 3 + y / 2) % 2 == 1;
+            let a = if x >= 8 && y >= 4 { 160 } else { 255 };
+            rgba.extend_from_slice(&if odd { [230, 80, 40, a] } else { [40, 120, 220, a] });
+        }
+    }
+    let bmp = Bitmap::from_rgba(BitmapId(50), "badge.png", 12, 8, rgba).unwrap();
+    let img_shape = Shape {
+        path: Arc::new(Path::rect(0.0, 0.0, 12.0, 8.0)),
+        fill: Some(Paint::Bitmap { bitmap: BitmapId(50), repeat: false, matrix: Affine::IDENTITY }),
+        stroke: None,
+        fill_rule: anicraft_engine::geom::FillRule::NonZero,
+        merge: false,
+        warp: None,
+        primitive: None,
+    };
+    let img = |id: u64, m: Affine, alpha: f32| {
+        Arc::new(Element { id: ElementId(id), name: "badge.png".into(), transform: m, color: ColorEffect::Alpha(alpha), kind: ElementKind::Shape(img_shape.clone()) })
+    };
+
+    let mut doc = Document::default();
+    doc.stage.width = 240;
+    doc.stage.height = 160;
+    doc.bitmaps.push(Arc::new(bmp));
+    let tl = doc.timeline_mut(0);
+    tl.layers.clear();
+
+    // Layer 1 (mask): coverage mask over a scaled placed bitmap.
+    let mut mask_layer = Layer::new(LayerId(1), "Mask");
+    mask_layer.kind = LayerKind::Mask;
+    mask_layer.mask_mode = MaskMode::Coverage;
+    let mut mk = Keyframe::new(0, 15);
+    mk.elements = vec![shape_el(101, Affine::IDENTITY, Shape::filled(Path::rect(20.0, 90.0, 40.0, 30.0), Paint::Solid(Rgba::WHITE)))];
+    mask_layer.keyframes = vec![Arc::new(mk)];
+    tl.layers.push(Arc::new(mask_layer));
+
+    // Layer 2 (masked): static scaled placement of the bitmap under the coverage mask.
+    let mut masked_layer = Layer::new(LayerId(2), "Masked bitmap");
+    masked_layer.parent = Some(LayerId(1));
+    let mut k_masked = Keyframe::new(0, 15);
+    k_masked.elements = vec![img(102, Affine::translate(10.0, 80.0).mul(&Affine::scale(5.0, 5.0)), 1.0)];
+    masked_layer.keyframes = vec![Arc::new(k_masked)];
+    tl.layers.push(Arc::new(masked_layer));
+
+    // Layer 3: tweened placement of the same bitmap (move, rotate, scale, fade), over a shape.
+    let mut bg_layer = Layer::new(LayerId(3), "Tweened bitmap");
+    let mut k0 = Keyframe::new(0, 10);
+    k0.elements = vec![
+        shape_el(103, Affine::IDENTITY, Shape::filled(Path::rect(0.0, 0.0, 240.0, 80.0), Paint::Solid(Rgba::hex(0xf0f4f8)))),
+        img(104, Affine::translate(20.0, 20.0).mul(&Affine::scale(3.0, 3.0)), 1.0),
+    ];
+    k0.tween = Some(Tween::new(Easing::Classic(-60.0), TweenKind::Classic));
+    let mut k1 = Keyframe::new(10, 5);
+    k1.elements = vec![
+        shape_el(103, Affine::IDENTITY, Shape::filled(Path::rect(0.0, 0.0, 240.0, 80.0), Paint::Solid(Rgba::hex(0xf0f4f8)))),
+        img(105, Affine::translate(160.0, 40.0).mul(&Affine::rotate(0.7)).mul(&Affine::scale(4.0, 2.5)), 0.4),
+    ];
+    bg_layer.keyframes = vec![Arc::new(k0), Arc::new(k1)];
+    tl.layers.push(Arc::new(bg_layer));
+
+    let (eased_bytes, frames_bytes) = check("placed_bitmaps", &doc, 1.0);
+    assert!(eased_bytes < frames_bytes, "eased {eased_bytes} must be smaller than frame by frame {frames_bytes}");
+    let out = to_lottie_keyed(&doc, "placed_bitmaps", 0, 14, false, LottieKeys::Eased);
+    assert!(out.report.is_empty(), "{:?}", out.report);
+    let v: Value = serde_json::from_str(&out.json).unwrap();
+    assert_eq!(v["assets"].as_array().unwrap().len(), 1, "both placements share one asset");
+    let img_layers: Vec<&Value> = v["layers"].as_array().unwrap().iter().filter(|l| l["ty"] == 2).collect();
+    assert_eq!(img_layers.len(), 2);
 }
 
 #[test]

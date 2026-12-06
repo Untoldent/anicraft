@@ -222,3 +222,31 @@ fn opening_and_saving_keep_the_recent_list_and_open_recent_reopens() {
     run(&mut t, "file.open", json!({"path": b.display().to_string(), "untitled": true, "confirm": true}));
     assert!(t.recent.is_empty());
 }
+
+/// A Lottie animation opens as a new, unsaved document that never writes over the file, with
+/// its report; a `.json` that isn't one is not taken for one (ADR 0146).
+#[test]
+fn a_lottie_animation_opens_as_an_unsaved_document() {
+    let dir = temp_dir("lottie");
+    let file = dir.join("bounce.json");
+    let shape = json!({"ty": "gr", "it": [
+        {"ty": "el", "p": {"a": 0, "k": [0, 0]}, "s": {"a": 0, "k": [30, 30]}},
+        {"ty": "fl", "c": {"a": 0, "k": [0, 0.5, 1, 1]}, "o": {"a": 0, "k": 100}},
+        {"ty": "tr", "p": {"a": 0, "k": [0, 0]}}
+    ]});
+    let pos = json!({"a": 1, "k": [{"t": 0, "s": [20, 20], "o": {"x": [0.3], "y": [0]}, "i": {"x": [0.7], "y": [1]}}, {"t": 10, "s": [100, 20]}]});
+    let anim = json!({"fr": 30, "ip": 0, "op": 30, "w": 200, "h": 100, "layers": [{"ty": 4, "nm": "Ball", "ind": 1, "ip": 0, "op": 30, "ks": {"p": pos}, "shapes": [shape]}]});
+    std::fs::write(&file, anim.to_string()).unwrap();
+    assert_eq!(kind_of(&file), DropKind::Document, "dropping it opens it");
+    let mut s = Session::new(anicraft_doc::Document::default());
+    let info = run(&mut s, "file.open", json!({"path": file.display().to_string()}));
+    assert_eq!((s.doc.stage.width, s.doc.stage.height), (200, 100));
+    assert_eq!(info["motion_tweens"], 1, "{info}");
+    assert!(s.path.is_none(), "Save asks for a .anicraft name");
+    assert!(s.imported.is_some());
+    // A .json that is a data table, not an animation, is refused as a document, not misread.
+    let table = dir.join("table.json");
+    std::fs::write(&table, r#"[{"a": 1}]"#).unwrap();
+    assert_eq!(kind_of(&table), DropKind::Unsupported);
+    assert!(s.execute("file.open", &json!({"path": table.display().to_string(), "confirm": true})).is_err());
+}

@@ -34,7 +34,7 @@ fn doc_with(k: &[(u32, u32, Option<FrameSound>)], sounds: Vec<Sound>) -> Documen
 }
 
 fn with(sync: SoundSync, repeat: u32, looping: bool) -> Option<FrameSound> {
-    Some(FrameSound { sound: SoundId(7), sync, repeat, looping, effect: SoundEffect::None })
+    Some(FrameSound { sync, repeat, looping, ..FrameSound::new(SoundId(7)) })
 }
 
 fn effect(sync: SoundSync, effect: SoundEffect) -> Option<FrameSound> {
@@ -67,7 +67,7 @@ fn sounds_decode_once_and_survive_a_save() {
     let fs = FrameSound::new(SoundId(3));
     assert_eq!(serde_json::to_string(&fs).unwrap(), r#"{"sound":3,"sync":"event"}"#);
     let full: FrameSound = serde_json::from_str(r#"{"sound":3,"sync":"stream","repeat":4,"loop":true}"#).unwrap();
-    assert_eq!(full, FrameSound { sound: SoundId(3), sync: SoundSync::Stream, repeat: 4, looping: true, effect: SoundEffect::None });
+    assert_eq!(full, FrameSound { sync: SoundSync::Stream, repeat: 4, looping: true, ..FrameSound::new(SoundId(3)) });
 }
 
 #[test]
@@ -369,4 +369,68 @@ fn frame_times_follow_the_frame_rate_exactly() {
     assert_eq!(frame_start(1, 29.97, 48_000), 1602);
     assert_eq!(frame_start(30_000, 30.0, 48_000), 48_000_000, "computed from the frame number: no drift");
     assert_eq!(frame_start(5, f32::NAN, 24), 5);
+}
+
+fn trimmed(sync: SoundSync, repeat: u32, looping: bool, a: u64, b: Option<u64>, offset: u64) -> Option<FrameSound> {
+    Some(FrameSound { in_frames: a, out_frames: b, offset_frames: offset, ..with(sync, repeat, looping).unwrap() })
+}
+
+#[test]
+fn in_and_out_points_are_what_plays_repeats_and_is_saved() {
+    // Frames 500..1500 of the ramp, twice: 2000 output frames, each play from the in point.
+    let d = doc_with(&[(0, 1, trimmed(SoundSync::Event, 2, false, 500, Some(1500), 0))], vec![ramp_sound(7, 2500)]);
+    let v = voices(&d, 8000);
+    assert_eq!(spans(&v), vec![(VoiceKind::Event, 0, 2000)]);
+    let out = heard(&v, 2100);
+    assert_eq!((out[0].0, out[999].0, out[1000].0, out[1999].0, out[2000].0), (0.5, 1.499, 0.5, 1.499, 0.0));
+    // A stream loops its part inside the span; an offset starts the first play part-way in.
+    let d = doc_with(&[(0, 3, trimmed(SoundSync::Stream, 1, true, 500, Some(1500), 250))], vec![ramp_sound(7, 2500)]);
+    let out = heard(&voices(&d, 8000), 3000);
+    assert_eq!((out[0].0, out[749].0, out[750].0, out[1750].0), (0.75, 1.499, 0.5, 0.5));
+    // With repeats, the offset shortens the time it is heard: 3 plays of 1000 less 250.
+    let d = doc_with(&[(0, 1, trimmed(SoundSync::Event, 3, false, 500, Some(1500), 250))], vec![ramp_sound(7, 2500)]);
+    assert_eq!(spans(&voices(&d, 8000)), vec![(VoiceKind::Event, 0, 2750)]);
+    // The player starts the same part, and a fade is shaped over the trimmed time.
+    let fs = FrameSound { effect: SoundEffect::FadeOut, ..trimmed(SoundSync::Event, 1, false, 500, Some(1500), 0).unwrap() };
+    let mut playing = Vec::new();
+    trigger(&d, &mut playing, &[Started { sound: fs.clone(), gain: 1.0, span: 1 }], 0, 8000);
+    assert_eq!((playing[0].1.end, playing[0].1.first, playing[0].1.frames), (1000, 500, 1000));
+    assert_eq!(playing[0].1.envelope.as_ref().unwrap().points()[1].at, 1000);
+    assert_eq!(fs.heard_seconds(&d.sounds[0], 9, 9, 8.0), 0.125);
+    assert_eq!(fs.movie_frames(&d.sounds[0], 8.0), 1);
+    // Files: only what is set is written, and files from before trims open as the whole sound.
+    assert_eq!(serde_json::to_string(&trimmed(SoundSync::Event, 1, false, 5, Some(9), 2).unwrap()).unwrap(), r#"{"sound":7,"sync":"event","in_frames":5,"out_frames":9,"offset_frames":2}"#);
+    let old: FrameSound = serde_json::from_str(r#"{"sound":7}"#).unwrap();
+    assert!(old.is_whole(2500) && old == FrameSound::new(SoundId(7)));
+}
+
+#[test]
+fn an_animate_file_s_points_are_samples_at_44_1_khz_whatever_the_sound_s_rate() {
+    let mut fs = FrameSound::new(SoundId(7));
+    // Half a second to a second and a half of a 2 s sound at 8 kHz.
+    assert!(fs.set_points_44k(22_050.0, Some(66_150.0), 8000, 16_000));
+    assert_eq!((fs.in_frames, fs.out_frames), (4000, Some(12_000)));
+    // No out point, or one at or past the end, is the sound's end.
+    assert!(fs.set_points_44k(0.0, Some(1.0e12), 8000, 16_000) && fs.set_points_44k(44_100.0, None, 8000, 16_000));
+    assert_eq!((fs.in_frames, fs.out_frames), (8000, None));
+    // Points that aren't times, or leave nothing, change nothing.
+    for (a, b) in [(f64::NAN, None), (-1.0, None), (0.0, Some(f64::INFINITY)), (44_100.0, Some(44_100.0)), (88_200.0, None), (66_150.0, Some(22_050.0))] {
+        assert!(!fs.set_points_44k(a, b, 8000, 16_000), "{a} {b:?}");
+        assert_eq!((fs.in_frames, fs.out_frames), (8000, None));
+    }
+}
+
+#[test]
+fn hostile_in_and_out_points_stay_inside_the_sound() {
+    for (a, b, offset) in [(u64::MAX, None, u64::MAX), (9000, Some(100), 3), (100, Some(100), 0), (2000, Some(u64::MAX), u64::MAX), (0, Some(0), 9)] {
+        let fs = trimmed(SoundSync::Event, MAX_REPEAT + 9, true, a, b, offset).unwrap();
+        let (first, len) = fs.window(2500);
+        assert!(first <= 2500 && first + len <= 2500 && fs.offset(2500) <= len);
+        let d = doc_with(&[(0, 4, Some(fs.clone())), (4, 4, Some(FrameSound { sync: SoundSync::Stream, ..fs }))], vec![ramp_sound(7, 2500)]);
+        // Mixing never reads outside the sound, and an empty part is silence, not a voice.
+        let v = voices(&d, 11_025);
+        let mut out = vec![0.0; 4096];
+        mix(&v, 11_025, MixOptions::default(), 0, &mut out);
+        assert_eq!(v.is_empty(), len == 0);
+    }
 }

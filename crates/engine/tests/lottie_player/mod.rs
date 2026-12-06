@@ -5,14 +5,16 @@
 //!
 //! It plays what AniCraft writes: shape layers (paths, fills, linear and radial gradient
 //! fills, strokes with caps, joins and dashes, group transforms with position — whole or
-//! split — anchor, scale, rotation, skew and opacity), layer masks (added), track mattes
+//! split — anchor, scale, rotation, skew and opacity), image layers (`ty: 2`, embedded PNG
+//! assets, layer transforms `ks`), layer masks (added, in the layer's local space), track mattes
 //! (alpha and luma) and the solid stage layer. Group opacity fades each shape, as Lottie's
 //! shape groups do. A stroke under a stretched or skewed group would need Lottie's stretched
 //! pen, which the oracle doesn't draw: it fails the test rather than being drawn wrongly.
 
-use anicraft_engine::doc::{Cap, ColorTransform, Dash, DisplayItem, DisplayList, ElementId, GradientStop, Join, LayerId, MaskMode, Paint, Rgba, Stroke, StrokeStyle};
+use anicraft_engine::doc::{BitmapId, Cap, ColorTransform, Dash, DisplayItem, DisplayList, ElementId, GradientStop, Join, LayerId, MaskMode, Paint, Pixels, Rgba, Stroke, StrokeStyle, base64_decode, decode_png};
 use anicraft_engine::geom::{Affine, FillRule, Path, PathCmd, Vec2};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Numbers of a value: a number, or an array of numbers.
@@ -137,6 +139,7 @@ fn transform(tr: &Value, t: f64) -> (Affine, f64) {
 
 fn item(path: Path, transform: Affine, fill: Option<Paint>, stroke: Option<Stroke>, rule: FillRule) -> DisplayItem {
     DisplayItem {
+        joins: false,
         path: Arc::new(path),
         transform,
         fill,
@@ -217,13 +220,30 @@ fn group(g: &Value, t: f64, fade: f64, out: &mut Vec<DisplayItem>) {
 }
 
 /// What a layer draws at `t`, bottom first.
-fn layer_items(l: &Value, t: f64) -> Vec<DisplayItem> {
+fn layer_items(l: &Value, t: f64, assets: &HashMap<&str, (u32, u32, Arc<Pixels>)>) -> Vec<DisplayItem> {
     let mut out = Vec::new();
     match l["ty"].as_u64() {
         Some(1) => {
             let (w, h) = (l["sw"].as_f64().unwrap() as f32, l["sh"].as_f64().unwrap() as f32);
-            let c = Rgba::parse_hex(l["sc"].as_str().unwrap()).unwrap();
+            let (_, o) = transform(&l["ks"], t);
+            let mut c = Rgba::parse_hex(l["sc"].as_str().unwrap()).unwrap();
+            c.a *= o.clamp(0.0, 1.0) as f32;
             out.push(item(Path::rect(0.0, 0.0, w, h), Affine::IDENTITY, Some(Paint::Solid(c)), None, FillRule::NonZero));
+        }
+        Some(2) => {
+            let ref_id = l["refId"].as_str().expect("image layer missing refId");
+            let (w, h, px) = assets.get(ref_id).unwrap_or_else(|| panic!("unknown image asset {ref_id}"));
+            let (m, o) = transform(&l["ks"], t);
+            let mut it = item(
+                Path::rect(0.0, 0.0, *w as f32, *h as f32),
+                m,
+                Some(Paint::Bitmap { bitmap: BitmapId(0), repeat: false, matrix: Affine::IDENTITY }),
+                None,
+                FillRule::NonZero,
+            );
+            it.color = ColorTransform::alpha(o.clamp(0.0, 1.0) as f32);
+            it.image = Some(px.clone());
+            out.push(it);
         }
         Some(4) => {
             for g in l["shapes"].as_array().unwrap().iter().rev() {
@@ -235,9 +255,23 @@ fn layer_items(l: &Value, t: f64) -> Vec<DisplayItem> {
     out
 }
 
-/// The animation at frame `t` as a display list (layer transforms are the identity, as
-/// AniCraft writes them).
+/// The animation at frame `t` as a display list.
 pub fn frame(anim: &Value, t: f64) -> DisplayList {
+    let mut assets: HashMap<&str, (u32, u32, Arc<Pixels>)> = HashMap::new();
+    if let Some(list) = anim["assets"].as_array() {
+        for a in list {
+            if let (Some(id), Some(p)) = (a["id"].as_str(), a["p"].as_str()) {
+                assert_eq!(a["e"], 1, "image asset {id} must be embedded");
+                assert_eq!(a["u"], "", "embedded image asset {id} must have empty u");
+                let b64 = p.strip_prefix("data:image/png;base64,").unwrap_or_else(|| panic!("asset {id}: not a PNG data URI"));
+                let png = base64_decode(b64).unwrap_or_else(|| panic!("asset {id}: invalid base64"));
+                let px = decode_png(&png).unwrap_or_else(|| panic!("asset {id}: invalid PNG"));
+                let (w, h) = (a["w"].as_u64().unwrap() as u32, a["h"].as_u64().unwrap() as u32);
+                assert_eq!((px.width, px.height), (w, h), "asset {id}: dimensions must match decoded PNG");
+                assets.insert(id, (w, h, Arc::new(px)));
+            }
+        }
+    }
     let mut dl = DisplayList::default();
     let layers = anim["layers"].as_array().unwrap();
     let shows = |l: &Value| l["ip"].as_f64().unwrap() <= t && t < l["op"].as_f64().unwrap();
@@ -246,14 +280,14 @@ pub fn frame(anim: &Value, t: f64) -> DisplayList {
         if l["td"] == 1 || !shows(l) {
             continue;
         }
-        let mut items = layer_items(l, t);
+        let mut items = layer_items(l, t, &assets);
         if let Some(mode) = l["tt"].as_u64() {
             let matte = &layers[i - 1];
             let c = dl.clip_parents.len() as u32;
             dl.clip_parents.push(None);
             dl.set_clip_mode(c, if mode == 3 { MaskMode::Luminance } else { MaskMode::Alpha });
             if shows(matte) {
-                for mut m in layer_items(matte, t) {
+                for mut m in layer_items(matte, t, &assets) {
                     m.masks = Some(c);
                     dl.items.push(m);
                 }
@@ -263,11 +297,12 @@ pub fn frame(anim: &Value, t: f64) -> DisplayList {
             }
         }
         if let Some(masks) = l["masksProperties"].as_array() {
+            let (layer_m, _) = transform(&l["ks"], t);
             let c = dl.clip_parents.len() as u32;
             dl.clip_parents.push(None);
             for m in masks {
                 assert_eq!(m["mode"], "a", "added masks only");
-                let mut it = item(path_of(&m["pt"], t), Affine::IDENTITY, Some(Paint::Solid(Rgba::WHITE)), None, FillRule::NonZero);
+                let mut it = item(path_of(&m["pt"], t), layer_m, Some(Paint::Solid(Rgba::WHITE)), None, FillRule::NonZero);
                 it.masks = Some(c);
                 dl.items.push(it);
             }

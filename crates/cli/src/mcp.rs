@@ -42,6 +42,26 @@ automation write root the person gave this server; an error names them.";
 
 /// The tools, as `tools/list` returns them. The desktop app's control port lists the same.
 pub fn tools() -> Value {
+    let tools = own_tools();
+    #[cfg(not(target_arch = "wasm32"))]
+    let tools = with_folders_tool(tools);
+    tools
+}
+
+/// `tools` with `agent_folders` (craft-control's entry) last.
+#[cfg(not(target_arch = "wasm32"))]
+fn with_folders_tool(mut tools: Value) -> Value {
+    if let Value::Array(list) = &mut tools {
+        let mut folders = craft_control::agents::folders_tool();
+        folders["title"] = json!("Where AniCraft opens and saves files");
+        folders["annotations"] = json!({"readOnlyHint": true, "openWorldHint": false});
+        list.push(folders);
+    }
+    tools
+}
+
+/// [`tools`] without `agent_folders`, which needs the desktop's folder rules.
+fn own_tools() -> Value {
     json!([
         {
             "name": "anicraft_commands",
@@ -135,7 +155,26 @@ impl Host for Session {
 /// Whether a tool can change the document (the app holds these back while the person is in
 /// the middle of a drag or typing, so the two edits never share an undo step).
 pub fn tool_changes_document(name: &str) -> bool {
-    !matches!(name, "anicraft_commands" | "anicraft_document" | "anicraft_render")
+    !matches!(name, "anicraft_commands" | "anicraft_document" | "anicraft_render" | FOLDERS_TOOL)
+}
+
+/// The tool that tells an agent which folders its commands may use (craft-control's name).
+#[cfg(not(target_arch = "wasm32"))]
+pub use craft_control::agents::FOLDERS_TOOL;
+#[cfg(target_arch = "wasm32")]
+pub const FOLDERS_TOOL: &str = "agent_folders";
+
+/// `agent_folders`' answer for the folders a call runs under: `read_folder` and `write_folder`
+/// (craft-control's shape), each a path or `null`, and `read_folders` when there is more than one
+/// read root. Without roots, none.
+fn folders_answer(roots: Option<&Arc<Roots>>) -> Value {
+    let read: Vec<String> = roots.map(|r| r.read().iter().map(|p| anicraft_engine::access::display(p)).collect()).unwrap_or_default();
+    let write = roots.and_then(|r| r.write()).map(anicraft_engine::access::display);
+    let mut answer = json!({"read_folder": read.first(), "write_folder": write});
+    if read.len() > 1 {
+        answer["read_folders"] = json!(read);
+    }
+    answer
 }
 
 /// Runs one tool with no automation roots: for callers that are not an agent's entry point
@@ -194,6 +233,7 @@ pub fn call_tool_in<H: Host + ?Sized>(h: &mut H, name: &str, args: &Value, roots
             text_result(&json!({"results": results, "revision": s.revision, "frame": s.frame}), false)
         }
         "anicraft_document" => text_result(&h.session().info(), false),
+        FOLDERS_TOOL => text_result(&folders_answer(roots), false),
         "anicraft_render" => {
             let s = h.session();
             let frame = match args.get("frame") {
@@ -361,7 +401,7 @@ mod tests {
         assert!(handle(&mut s, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none());
         assert_eq!(call(&mut s, 3, "ping", json!({}))["result"], json!({}));
         let names: Vec<String> = call(&mut s, 4, "tools/list", json!({}))["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names, ["anicraft_commands", "anicraft_run", "anicraft_run_script", "anicraft_document", "anicraft_render"]);
+        assert_eq!(names, ["anicraft_commands", "anicraft_run", "anicraft_run_script", "anicraft_document", "anicraft_render", "agent_folders"]);
         // Protocol errors carry JSON-RPC codes.
         assert_eq!(call(&mut s, 5, "nope", json!({}))["error"]["code"], -32601);
         assert_eq!(handle(&mut s, "{oops").unwrap()["error"]["code"], -32700);

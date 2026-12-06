@@ -59,7 +59,8 @@ pub enum DropAction {
 }
 
 pub fn kind_of(path: &Path) -> DropKind {
-    if crate::cmds_file::is_animate(path) {
+    // A Lottie animation opens as a document too (ADR 0146).
+    if crate::cmds_file::is_animate(path) || crate::cmds_file::is_lottie(path) {
         return DropKind::Document;
     }
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
@@ -73,7 +74,7 @@ pub fn kind_of(path: &Path) -> DropKind {
 }
 
 /// The message for a file AniCraft can't take.
-pub const UNSUPPORTED: &str = "AniCraft opens .anicraft, .fla and .xfl documents, and imports SVG drawings, PNG and JPEG images, and WAV, Ogg and MP3 sounds";
+pub const UNSUPPORTED: &str = "AniCraft opens .anicraft, .fla and .xfl documents and Lottie animations, and imports SVG drawings, PNG and JPEG images, and WAV, Ogg and MP3 sounds";
 
 /// What dropping a file of `kind` on `target` does.
 pub fn route(kind: DropKind, target: DropTarget) -> DropAction {

@@ -21,6 +21,7 @@ This page is generated from the editor's shortcut map, so it always matches the 
 |---|---|---|
 | Selection | V | V |
 | Subselection | A | A |
+| Lasso | L | L |
 | Free Transform | Q | Q |
 | Asset Warp | Shift+Q | ⇧Q |
 | Gradient Transform | F | F |
@@ -129,6 +130,7 @@ This page is generated from the editor's shortcut map, so it always matches the 
 | Timeline › Keyframe | F6 | F6 |
 | Timeline › Blank Keyframe | F7 | F7 |
 | Timeline › Clear Keyframe | Shift+F6 | ⇧F6 |
+| New Symbol… | Ctrl+F8 | ⌘F8 |
 
 ## Modify
 
@@ -154,6 +156,8 @@ This page is generated from the editor's shortcut map, so it always matches the 
 | Align › Top | Ctrl+Alt+4 | ⌥⌘4 |
 | Align › Vertical Center | Ctrl+Alt+5 | ⌥⌘5 |
 | Align › Bottom | Ctrl+Alt+6 | ⌥⌘6 |
+| Shape › Advanced Smooth… | Ctrl+Alt+Shift+M | ⌥⇧⌘M |
+| Shape › Advanced Straighten… | Ctrl+Alt+Shift+N | ⌥⇧⌘N |
 
 ## Control
 
@@ -161,6 +165,8 @@ This page is generated from the editor's shortcut map, so it always matches the 
 |---|---|---|
 | Next Frame | . | . |
 | Previous Frame | , | , |
+| Previous Keyframe | Alt+, | ⌥, |
+| Next Keyframe | Alt+. | ⌥. |
 | Go to First Frame | Home, Shift+, | Home, ⇧, |
 | Go to Last Frame | End, Shift+. | End, ⇧. |
 | Previous Scene | Shift+PageUp | ⇧PageUp |

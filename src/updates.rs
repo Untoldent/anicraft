@@ -73,7 +73,7 @@ impl Updates {
         self.check_using(ctx, || {
             let result = stable_choice()
                 .and_then(|()| Http::new(concat!("AniCraft/", env!("CARGO_PKG_VERSION"))))
-                .and_then(|http| craft_update::check_for_update(&APP, &http, VERSION));
+                .and_then(|http| craft_update::check_for_update(&APP, &http, VERSION).map_err(|e| e.to_string()));
             let installable = result
                 .as_ref()
                 .ok()

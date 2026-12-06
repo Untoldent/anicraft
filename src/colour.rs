@@ -191,6 +191,16 @@ pub(crate) fn new_session(ctx: &egui::Context) {
     ctx.data_mut(|d| d.get_temp_mut_or_default::<Recent>(recent_id()).from = None);
 }
 
+/// The swatch under the pointer in the picker `anchor` opens, while that picker is open (#436):
+/// what the stage previews before a click chooses it.
+pub fn hovered_swatch(ctx: &egui::Context, anchor: &Response) -> Option<[u8; 3]> {
+    let popup = anchor.id.with("colour_popup");
+    if !egui::Popup::is_id_open(ctx, popup) {
+        return None;
+    }
+    ctx.data(|d| d.get_temp(popup.with("hovered")))
+}
+
 /// A swatch button for an opaque colour: a click opens the picker. `changed()` when the colour
 /// changed this frame. Name it with `Named::named`.
 pub fn button(ui: &mut egui::Ui, c: &mut [u8; 3]) -> Response {
@@ -333,6 +343,10 @@ pub(crate) fn picker(ui: &mut egui::Ui, popup: Id, c: &mut [u8; 4], alpha: bool,
             }
         }
         View::Mixer => {
+            // No swatch under the pointer in the mixer: nothing to preview (#436).
+            if hovered.is_some() || ui.data(|d| d.get_temp::<[u8; 3]>(hover_id)).is_some() {
+                ui.data_mut(|d| d.remove::<[u8; 3]>(hover_id));
+            }
             let mut m = c32(*c);
             ui.spacing_mut().slider_width = (CELL * (COLS + 1) as f32).max(200.0);
             let a = if alpha { egui::color_picker::Alpha::OnlyBlend } else { egui::color_picker::Alpha::Opaque };
@@ -641,6 +655,45 @@ mod tests {
 
     /// #570: a swatch clicked in a colour button's picker is the choice: the colour changes and
     /// the picker closes.
+    #[test]
+    fn the_swatch_under_the_pointer_is_reported_while_the_picker_is_open() {
+        use egui::accesskit::TreeUpdate;
+        use egui::{Event, PointerButton, Pos2};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::theme::apply(&ctx);
+        let mut c = [255, 255, 255];
+        // Each frame: what the picker says is under the pointer.
+        let frame = |ctx: &egui::Context, c: &mut [u8; 3], events: Vec<Event>| -> (Option<[u8; 3]>, TreeUpdate) {
+            let mut over = None;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 600.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let r = button(ui, c);
+                over = hovered_swatch(ui.ctx(), &r);
+            });
+            out.textures_delta.clear();
+            (over, out.platform_output.accesskit_update.expect("the accessibility tree"))
+        };
+        let (_, t) = frame(&ctx, &mut c, Vec::new());
+        let well = t.nodes.iter().map(|(_, n)| n).find(|n| n.role() == egui::accesskit::Role::ColorWell).and_then(|n| n.bounds()).expect("the colour button");
+        let at = Pos2::new(((well.x0 + well.x1) * 0.5) as f32, ((well.y0 + well.y1) * 0.5) as f32);
+        let press = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        frame(&ctx, &mut c, vec![Event::PointerMoved(at)]);
+        frame(&ctx, &mut c, vec![press(true)]);
+        frame(&ctx, &mut c, vec![press(false)]);
+        let (over, t) = frame(&ctx, &mut c, Vec::new());
+        assert_eq!(over, None, "pointing at the button, not a swatch");
+        let grid = t.nodes.iter().map(|(_, n)| n).find(|n| n.label() == Some("Colour swatches")).and_then(|n| n.bounds()).expect("the picker opened");
+        let green = Pos2::new(grid.x0 as f32, grid.y0 as f32) + vec2(CELL + CELL * 0.5 + CELL * 5.5, CELL * 0.5);
+        frame(&ctx, &mut c, vec![Event::PointerMoved(green)]);
+        let (over, _) = frame(&ctx, &mut c, Vec::new());
+        assert_eq!(over, Some([0, 255, 0]), "the swatch under the pointer");
+        assert_eq!(c, [255, 255, 255], "and nothing chosen yet");
+        frame(&ctx, &mut c, vec![Event::PointerGone]);
+        let (over, _) = frame(&ctx, &mut c, Vec::new());
+        assert_eq!(over, None, "gone with the pointer");
+    }
+
     #[test]
     fn a_swatch_picked_closes_the_picker() {
         use egui::accesskit::TreeUpdate;

@@ -22,17 +22,22 @@
 //! dashes; ADR 0046); variable-width strokes are filled outlines (the polygons the renderer
 //! fills, dashes included).
 //!
+//! Placed bitmaps become image layers (`ty: 2`) referencing deduplicated embedded PNG assets
+//! (`"assets"`, `"e": 1`), their placement and opacity keyed on the layer transform (`ks`) with
+//! the same easing machinery as shape artwork.
+//!
 //! Soft masks (ADR 0070) become track mattes (alpha, or luma for luminance masks): a matte layer
 //! with the mask's artwork as drawn, just above each layer it shows through.
 //!
 //! Warped shapes (ADR 0079) are their bent outlines like any other.
 //!
-//! Not carried across (counted in the report): bitmap fills (warped or not); nested masks keep only the
-//! innermost mask; a symbol fading as one group is faded shape by shape; stretched radial
-//! gradients become circles; and draw-order changes that one fixed layer order can't show.
+//! Not carried across (counted in the report): bitmap fills (cropped, tiled, non-rectangular or
+//! warped); colour effects on bitmaps (opacity is kept); nested masks keep only the innermost
+//! mask; a symbol fading as one group is faded shape by shape; stretched radial gradients become
+//! circles; and draw-order changes that one fixed layer order can't show.
 
 use crate::lottie_keys::{Eases, Key as Kf, Out, Series, fit};
-use anicraft_doc::{DisplayItem, Document, Paint, Rgba, evaluate};
+use anicraft_doc::{BitmapId, DisplayItem, Document, Paint, Rgba, base64_encode, evaluate};
 use anicraft_geom::{Affine, FillRule, Path, PathCmd, Vec2};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -40,9 +45,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// The result of an export.
 pub struct LottieExport {
     pub json: String,
-    /// Shape layers written (the background layer not counted).
+    /// Artwork layers written (shape and image layers; mattes and the background layer not counted).
     pub layers: usize,
-    /// What couldn't be carried across exactly, by kind, with how many shape layers (or, for
+    /// What couldn't be carried across exactly, by kind, with how many layers (or, for
     /// artwork left out, elements) it touched.
     pub report: BTreeMap<String, usize>,
 }
@@ -108,6 +113,20 @@ impl Bez {
         }
     }
 
+    /// Drops a final vertex that repeats the start within `1e-4` (in local space) on a closed
+    /// subpath, moving its in-tangent onto the first vertex.
+    fn collapse_closing(&mut self) {
+        if self.closed && self.v.len() > 1 && self.v.first().zip(self.v.last()).is_some_and(|(a, z)| (*a - *z).length() < 1e-4) {
+            // The closing point repeats the first: its in-tangent belongs to the first.
+            let last_in = self.i.pop().unwrap_or(Vec2::ZERO);
+            self.v.pop();
+            self.o.pop();
+            if let Some(first) = self.i.first_mut() {
+                *first = last_in;
+            }
+        }
+    }
+
     /// Writes every cubic whose handles sit a third and two thirds along its chord as the
     /// straight line it draws (no tangents). A shape tween blends copies of its outlines whose
     /// lines are such cubics while its keyframes hold plain lines; one way of writing both lets
@@ -148,25 +167,17 @@ impl Bez {
     }
 }
 
-/// A path's subpaths as Lottie beziers through `m` (quadratics become cubics).
-fn beziers(path: &Path, m: &Affine) -> Vec<Bez> {
+/// A path's subpaths as Lottie beziers in its own space, with every vertex and cubic handle
+/// kept as drawn (quadratics become cubics).
+fn beziers_as_drawn(path: &Path) -> Vec<Bez> {
     let mut out: Vec<Bez> = Vec::new();
     let mut cur: Option<Bez> = None;
     let mut start = Vec2::ZERO;
     let finish = |cur: &mut Option<Bez>, out: &mut Vec<Bez>| {
-        if let Some(mut b) = cur.take() {
-            if b.closed && b.v.len() > 1 && b.v.first().zip(b.v.last()).is_some_and(|(a, z)| (*a - *z).length() < 1e-4) {
-                // The closing point repeats the first: its in-tangent belongs to the first.
-                let last_in = b.i.pop().unwrap_or(Vec2::ZERO);
-                b.v.pop();
-                b.o.pop();
-                if let Some(first) = b.i.first_mut() {
-                    *first = last_in;
-                }
-            }
-            if b.v.len() > 1 || b.closed {
-                out.push(b);
-            }
+        if let Some(b) = cur.take()
+            && (b.v.len() > 1 || b.closed)
+        {
+            out.push(b);
         }
     };
     for cmd in &path.cmds {
@@ -204,7 +215,15 @@ fn beziers(path: &Path, m: &Affine) -> Vec<Bez> {
         }
     }
     finish(&mut cur, &mut out);
+    out
+}
+
+/// A path's subpaths as Lottie beziers through `m` (quadratics become cubics, straight cubics
+/// lines: [`Bez::straighten`]).
+fn beziers(path: &Path, m: &Affine) -> Vec<Bez> {
+    let mut out = beziers_as_drawn(path);
     for b in &mut out {
+        b.collapse_closing();
         b.straighten();
     }
     if *m != Affine::IDENTITY {
@@ -244,13 +263,15 @@ impl Fill {
 /// One piece of artwork in one frame.
 #[derive(Clone, PartialEq)]
 struct Sample {
-    /// The outline in the artwork's own space.
+    /// The outline in the artwork's own space (empty for a placed bitmap).
     paths: Vec<Bez>,
-    /// Own space → stage.
+    /// Own space → stage (for a placed bitmap: bitmap pixels → stage).
     xf: Affine,
     fill: Option<Fill>,
     stroke: Option<Line>,
-    /// Group opacity (a fading symbol), applied to the shape as a whole.
+    /// A placed library bitmap, exported as an image layer (`ty: 2`) instead of a shape layer.
+    bitmap: Option<BitmapId>,
+    /// Group opacity (a fading symbol, or a bitmap's alpha), applied to the piece as a whole.
     opacity: f32,
     /// Mask outlines this artwork shows through (their union), in stage space.
     masks: Vec<Bez>,
@@ -267,8 +288,8 @@ struct Matte {
 }
 
 /// What a sample's look must keep for its values to be keyframed: its structure, fill kind,
-/// gradient stop count and stroke style.
-type Look = (Structure, u8, usize, Option<(u8, u8, usize)>);
+/// gradient stop count, stroke style and library bitmap.
+type Look = (Structure, u8, usize, Option<(u8, u8, usize)>, Option<u64>);
 
 fn look(s: &Sample) -> Look {
     let stops = match &s.fill {
@@ -280,6 +301,7 @@ fn look(s: &Sample) -> Look {
         s.fill.as_ref().map_or(0, Fill::code),
         stops,
         s.stroke.as_ref().map(|l| (l.cap, l.join, l.dash.len())),
+        s.bitmap.map(|id| id.0),
     )
 }
 
@@ -347,6 +369,8 @@ struct Key {
     stops: usize,
     /// The stroke's cap, join and dash entry count (its lengths may change from frame to frame).
     stroke: Option<(u8, u8, usize)>,
+    /// Placed library bitmap id (an image layer, `ty: 2`).
+    bitmap: Option<u64>,
     masks: Structure,
     /// Lottie layer blend mode (`bm`).
     blend: u8,
@@ -390,15 +414,104 @@ fn rule(r: FillRule) -> u8 {
     if r == FillRule::EvenOdd { 2 } else { 1 }
 }
 
+/// A placed library bitmap: an unwarped, unstroked, non-repeating bitmap fill whose outline is
+/// the bitmap's own rectangle through its fill matrix (as image import, Library placement and
+/// Animate bitmap instances create it). Returns the library bitmap id and the transform from
+/// bitmap pixels (`0..w × 0..h`) to stage space.
+fn placed_bitmap(doc: &Document, item: &DisplayItem, paths: &[Bez]) -> Option<(BitmapId, Affine)> {
+    if item.outline.is_some() || item.warp.is_some() {
+        return None;
+    }
+    if item.stroke.as_ref().is_some_and(|s| {
+        let w = s.width * item.transform.mean_scale();
+        w.is_finite() && w > 0.0
+    }) {
+        return None;
+    }
+    let Some(Paint::Bitmap { bitmap, repeat: false, matrix }) = &item.fill else { return None };
+    if !matrix.is_finite() || item.image.is_none() {
+        return None;
+    }
+    let b = doc.bitmap(*bitmap)?;
+    if b.width == 0 || b.height == 0 || b.png.is_empty() {
+        return None;
+    }
+    let [bez] = paths else { return None };
+    if !bez.closed {
+        return None;
+    }
+    let (raw, last_in) = match *bez.v.as_slice() {
+        [v0, v1, v2, v3] => ([v0, v1, v2, v3], bez.i.first().copied()?),
+        [v0, v1, v2, v3, v4] if v4 == v0 => ([v0, v1, v2, v3], bez.i.get(4).copied()?),
+        _ => return None,
+    };
+    let (w, h) = (b.width as f32, b.height as f32);
+    let corners = [matrix.apply(Vec2::new(0.0, 0.0)), matrix.apply(Vec2::new(w, 0.0)), matrix.apply(Vec2::new(w, h)), matrix.apply(Vec2::new(0.0, h))];
+    // Deviations are measured on the stage: a sliver too small to see in bitmap pixels can
+    // still be several stage pixels once the item is scaled up.
+    let m = item.transform;
+    let (verts, corners) = (raw.map(|p| m.apply(p)), corners.map(|p| m.apply(p)));
+    let edge = (corners[1] - corners[0]).length().max((corners[2] - corners[1]).length()).max(1.0);
+    let tol = (1e-3 * edge).clamp(1e-2, 0.25);
+    // Each edge's handles are measured as drawn (unstraightened): a straight edge has both
+    // handles on its chord segment; anything else bows or overshoots on the stage.
+    let on_chord = |p: Vec2, a: Vec2, b: Vec2| {
+        let (dx, dy) = (f64::from(b.x) - f64::from(a.x), f64::from(b.y) - f64::from(a.y));
+        let (px, py) = (f64::from(p.x) - f64::from(a.x), f64::from(p.y) - f64::from(a.y));
+        let len2 = dx * dx + dy * dy;
+        let t = if len2 > 0.0 { ((px * dx + py * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+        (px - dx * t).hypot(py - dy * t) <= f64::from(tol)
+    };
+    for k in 0..4 {
+        let j = (k + 1) % 4;
+        let (a, b) = (verts[k], verts[j]);
+        let to = bez.o.get(k).copied()?;
+        let ti = if j == 0 { last_in } else { bez.i.get(j).copied()? };
+        if !on_chord(m.apply(raw[k] + to), a, b) || !on_chord(m.apply(raw[j] + ti), a, b) {
+            return None;
+        }
+    }
+    let is_rect = (0..4).any(|start| {
+        (0..4).all(|k| (verts[(start + k) % 4] - corners[k]).length() <= tol)
+            || (0..4).all(|k| (verts[(start + 4 - k) % 4] - corners[k]).length() <= tol)
+    });
+    if !is_rect {
+        return None;
+    }
+    let xf = item.transform.mul(matrix);
+    xf.is_finite().then_some((*bitmap, xf))
+}
+
 /// The sample of one display item, or `None` when it draws nothing Lottie can show.
-fn sample(item: &DisplayItem, opacity: f32, masks: Vec<Bez>, report: &mut HashSet<&'static str>) -> Option<Sample> {
+fn sample(doc: &Document, item: &DisplayItem, opacity: f32, masks: Vec<Bez>, report: &mut HashSet<&'static str>) -> Option<Sample> {
     let m = item.transform;
     if !m.is_finite() {
         return None;
     }
-    let paths = beziers(&item.path, &Affine::IDENTITY);
+    let mut paths = beziers_as_drawn(&item.path);
     if paths.is_empty() {
         return None;
+    }
+    // Eligibility looks at the path as drawn: collapsing near-duplicate closing points or
+    // straightening cubics in local space first would hide deviations that a large scale makes
+    // visible on the stage.
+    if let Some((bitmap, xf)) = placed_bitmap(doc, item, &paths) {
+        let fx = &item.color;
+        let alpha = match fx.alpha_factor() {
+            Some(a) => opacity * a,
+            None => {
+                report.insert("colour effects on bitmaps (not exported; opacity is kept)");
+                opacity
+            }
+        };
+        if fx.changes_colour() {
+            report.insert("colour effects on bitmaps (not exported; opacity is kept)");
+        }
+        return Some(Sample { paths: Vec::new(), xf, fill: None, stroke: None, bitmap: Some(bitmap), opacity: alpha, masks, matte: None });
+    }
+    for b in &mut paths {
+        b.collapse_closing();
+        b.straighten();
     }
     let fx = &item.color;
     let (fill, stroke) = if let Some(c) = item.outline {
@@ -441,7 +554,7 @@ fn sample(item: &DisplayItem, opacity: f32, masks: Vec<Bez>, report: &mut HashSe
         });
         (fill, stroke)
     };
-    (fill.is_some() || stroke.is_some()).then_some(Sample { paths, xf: m, fill, stroke, opacity, masks, matte: None })
+    (fill.is_some() || stroke.is_some()).then_some(Sample { paths, xf: m, fill, stroke, bitmap: None, opacity, masks, matte: None })
 }
 
 /// The movie's frames `from..=to` (movie frames, 0-based) as a Lottie animation named `name`,
@@ -476,10 +589,16 @@ pub fn to_lottie_keyed(doc: &Document, name: &str, from: u32, to: u32, backgroun
         let mut clip_art: Vec<Vec<Bez>> = vec![Vec::new(); dl.clip_parents.len()];
         // Soft masks' artwork as drawn, per clip (ADR 0070).
         let mut soft_art: Vec<Vec<Sample>> = vec![Vec::new(); dl.clip_parents.len()];
+        let mut soft_flags: Vec<HashSet<&'static str>> = vec![HashSet::new(); dl.clip_parents.len()];
         for item in dl.items.iter().filter(|i| i.masks.is_some_and(|c| dl.clip_mode(c).is_soft()) && !i.guide) {
-            let mut ignored = HashSet::new();
-            if let (Some(a), Some(s)) = (item.masks.and_then(|c| soft_art.get_mut(c as usize)), sample(item, 1.0, Vec::new(), &mut ignored)) {
-                a.push(s);
+            if let Some(c) = item.masks.map(|c| c as usize) {
+                let mut f = HashSet::new();
+                if let (Some(a), Some(s)) = (soft_art.get_mut(c), sample(doc, item, 1.0, Vec::new(), &mut f)) {
+                    a.push(s);
+                }
+                if let Some(sf) = soft_flags.get_mut(c) {
+                    sf.extend(f);
+                }
             }
         }
         for item in dl.items.iter().filter(|i| i.fill.is_some()) {
@@ -490,7 +609,7 @@ pub fn to_lottie_keyed(doc: &Document, name: &str, from: u32, to: u32, backgroun
                 }));
             }
         }
-        let mut seen: HashMap<(u64, u64, Structure), u32> = HashMap::new();
+        let mut seen: HashMap<(u64, u64, Structure, Option<u64>), u32> = HashMap::new();
         let mut order: Vec<usize> = Vec::new();
         let mut still_open: HashSet<Key> = HashSet::new();
         // This frame's pieces, in draw order: (item index, layer, key, sample, report flags).
@@ -507,17 +626,30 @@ pub fn to_lottie_keyed(doc: &Document, name: &str, from: u32, to: u32, backgroun
                     if dl.clip_parents.get(c as usize).copied().flatten().is_some() {
                         flags.insert("nested masks (only the innermost is kept)");
                     }
-                    let art = if dl.clip_mode(c).is_soft() { soft_art.get(c as usize).map(Vec::len) } else { clip_art.get(c as usize).map(Vec::len) };
-                    // A clip with no mask artwork hides everything in it.
-                    if art.unwrap_or(0) == 0 {
-                        continue;
-                    }
                     if dl.clip_mode(c).is_soft() {
+                        if let Some(sf) = soft_flags.get(c as usize) {
+                            flags.extend(sf.iter().copied());
+                        }
+                        let art = soft_art.get(c as usize).cloned().unwrap_or_default();
+                        let art = if art.len() > 1 && art.iter().any(|s| s.bitmap.is_some()) {
+                            flags.insert("bitmaps in multi-item soft masks (left out of the track matte)");
+                            art.into_iter().filter(|s| s.bitmap.is_none()).collect()
+                        } else {
+                            art
+                        };
+                        // A clip with no mask artwork hides everything in it.
+                        if art.is_empty() {
+                            record(&mut notes, flags, usize::MAX - (item.element.0 as usize).min(usize::MAX / 2));
+                            continue;
+                        }
                         // A soft mask is a track matte: alpha, or luma.
-                        matte =
-                            soft_art.get(c as usize).map(|a| Matte { luma: dl.clip_mode(c) == anicraft_doc::MaskMode::Luminance, art: a.clone() });
+                        matte = Some(Matte { luma: dl.clip_mode(c) == anicraft_doc::MaskMode::Luminance, art });
                         Vec::new()
                     } else {
+                        let art = clip_art.get(c as usize).map(Vec::len);
+                        if art.unwrap_or(0) == 0 {
+                            continue;
+                        }
                         clip_art.get(c as usize).cloned().unwrap_or_default()
                     }
                 }
@@ -554,15 +686,16 @@ pub fn to_lottie_keyed(doc: &Document, name: &str, from: u32, to: u32, backgroun
                 });
             }
             let blend = blend.unwrap_or(0);
-            let Some(mut s) = sample(item, opacity, masks, &mut flags) else {
+            let Some(mut s) = sample(doc, item, opacity, masks, &mut flags) else {
                 // Not exported: counted by element (ids above every track index).
                 record(&mut notes, flags, usize::MAX - (item.element.0 as usize).min(usize::MAX / 2));
                 continue;
             };
             s.matte = matte;
             let shape: Structure = s.paths.iter().map(|b| (b.closed, b.v.len())).collect();
+            let bitmap = s.bitmap.map(|id| id.0);
             let occurrence = {
-                let c = seen.entry((item.layer.0, item.element.0, shape.clone())).or_insert(0);
+                let c = seen.entry((item.layer.0, item.element.0, shape.clone(), bitmap)).or_insert(0);
                 *c += 1;
                 *c - 1
             };
@@ -577,6 +710,7 @@ pub fn to_lottie_keyed(doc: &Document, name: &str, from: u32, to: u32, backgroun
                     _ => 0,
                 },
                 stroke: s.stroke.as_ref().map(|l| (l.cap, l.join, l.dash.len())),
+                bitmap,
                 masks: s.masks.iter().map(|b| (b.closed, b.v.len())).collect(),
                 blend,
                 matte: s.matte.as_ref().map(|m| (m.luma, m.art.iter().map(look).collect())),
@@ -683,33 +817,34 @@ pub fn to_lottie_keyed(doc: &Document, name: &str, from: u32, to: u32, backgroun
         LottieKeys::Frames => Eases::none(),
     };
     let frames = to - from + 1;
+    let mut assets = Assets::new(doc);
     let mut layers: Vec<Value> = Vec::with_capacity(tracks.len() + 1);
     // Lottie lists layers top first; a track matte comes just above the layer it mattes.
     for &ti in bottom_up.iter().rev() {
         let Some(tr) = tracks.get(ti) else { continue };
         let mut w = Writer { eases: &eases, stepped: false, flags: HashSet::new() };
-        if let Some(m) = matte_layer(tr, layers.len() + 1, &mut w) {
+        if let Some(m) = matte_layer(tr, layers.len() + 1, &mut assets, &mut w) {
             layers.push(m);
-            let mut l = layer(tr, layers.len() + 1, &mut w);
+            let mut l = layer(tr, layers.len() + 1, &mut assets, &mut w);
             l["tt"] = json!(if tr.key.matte.as_ref().is_some_and(|(luma, _)| *luma) { 3 } else { 1 });
             layers.push(l);
         } else {
-            layers.push(layer(tr, layers.len() + 1, &mut w));
+            layers.push(layer(tr, layers.len() + 1, &mut assets, &mut w));
         }
         if w.stepped {
             w.flags.insert(STEPPED);
         }
         record(&mut notes, w.flags, ti);
     }
-    let shape_layers = layers.iter().filter(|l| l.get("td").is_none()).count();
-    let mattes = layers.len() - shape_layers;
+    let artwork_layers = layers.iter().filter(|l| l.get("td").is_none()).count();
+    let mattes = layers.len() - artwork_layers;
     if background {
         let bg = doc.stage.background.sanitized();
         // A fully transparent stage has no background layer; otherwise alpha is the layer opacity.
         if bg.a > 0.0 {
             let mut ks = static_ks();
             ks["o"]["k"] = n(bg.a.clamp(0.0, 1.0) * 100.0);
-            layers.push(json!({"ddd": 0, "ind": shape_layers + mattes + 1, "ty": 1, "nm": "Stage", "sr": 1, "ks": ks, "ao": 0, "ip": 0, "op": frames, "st": 0, "bm": 0,
+            layers.push(json!({"ddd": 0, "ind": artwork_layers + mattes + 1, "ty": 1, "nm": "Stage", "sr": 1, "ks": ks, "ao": 0, "ip": 0, "op": frames, "st": 0, "bm": 0,
                 "sc": bg.to_hex(), "sw": doc.stage.width, "sh": doc.stage.height}));
         }
     }
@@ -722,12 +857,12 @@ pub fn to_lottie_keyed(doc: &Document, name: &str, from: u32, to: u32, backgroun
         "h": doc.stage.height,
         "nm": name,
         "ddd": 0,
-        "assets": [],
+        "assets": assets.list,
         "layers": layers,
         "meta": {"g": format!("AniCraft {}", env!("CARGO_PKG_VERSION"))}
     });
     let report = notes.into_iter().map(|(k, v)| (k.to_string(), v.len())).collect();
-    LottieExport { json: root.to_string(), layers: shape_layers, report }
+    LottieExport { json: root.to_string(), layers: artwork_layers, report }
 }
 
 /// Lottie's layer blend mode for ours, where it has one.
@@ -841,6 +976,37 @@ struct Tr {
     s: [f64; 2],
 }
 
+/// Deduplicated embedded PNG assets for Lottie `"assets"`, in order of first use.
+struct Assets<'a> {
+    doc: &'a Document,
+    by_id: HashMap<BitmapId, String>,
+    list: Vec<Value>,
+}
+
+impl<'a> Assets<'a> {
+    fn new(doc: &'a Document) -> Self {
+        Self { doc, by_id: HashMap::new(), list: Vec::new() }
+    }
+
+    fn register(&mut self, id: BitmapId) -> Option<String> {
+        if let Some(ref_id) = self.by_id.get(&id) {
+            return Some(ref_id.clone());
+        }
+        let b = self.doc.bitmap(id)?;
+        let ref_id = format!("image_{}", self.list.len());
+        self.list.push(json!({
+            "id": ref_id,
+            "w": b.width,
+            "h": b.height,
+            "u": "",
+            "p": format!("data:image/png;base64,{}", base64_encode(&b.png)),
+            "e": 1,
+        }));
+        self.by_id.insert(id, ref_id.clone());
+        Some(ref_id)
+    }
+}
+
 /// The group transforms that place a track's outline at each frame, when it moves (its own
 /// space then carries the outline); `None` when it should stay in stage space: it doesn't move,
 /// it is a hairline, a stroke would be stretched or skewed (Lottie stretches the pen, the
@@ -850,11 +1016,18 @@ fn transforms(frames: &[(u32, Sample)]) -> Option<Vec<Tr>> {
     if frames.iter().all(|(_, s)| s.xf == first) {
         return None;
     }
+    decompose_transforms(frames, true)
+}
+
+/// Decomposes each frame's affine transform into Lottie's `T(p) · R(r) · Skew(sk) · S(s)`
+/// components with unwrapped rotation. When `check_stroke` is set, refuses hairlines and
+/// stretched or skewed strokes (Lottie stretches the pen, the renderer doesn't).
+fn decompose_transforms(frames: &[(u32, Sample)], check_stroke: bool) -> Option<Vec<Tr>> {
     // Lottie's transform is T(p) · R(r) · Skew(sk) · S(s): ours, QR-style, with the shear's
     // angle (Lottie skews x by −tan(sk) per unit of y).
     let mut raw: Vec<Option<(f64, f64)>> = Vec::with_capacity(frames.len());
     for (_, s) in frames {
-        if !s.xf.is_finite() || s.stroke.as_ref().is_some_and(|l| l.hairline) {
+        if !s.xf.is_finite() || (check_stroke && s.stroke.as_ref().is_some_and(|l| l.hairline)) {
             return None;
         }
         let [a, b, c, d, _, _] = s.xf.m.map(f64::from);
@@ -863,7 +1036,7 @@ fn transforms(frames: &[(u32, Sample)]) -> Option<Vec<Tr>> {
         if sx > 1e-6 && det.abs() > 1e-9 {
             let shear = (a * c + b * d) / det;
             let sy = det / sx;
-            if s.stroke.is_some() && ((sx - sy.abs()).abs() > 1e-4 * sx || shear.abs() > 1e-4) {
+            if check_stroke && s.stroke.is_some() && ((sx - sy.abs()).abs() > 1e-4 * sx || shear.abs() > 1e-4) {
                 return None;
             }
             raw.push(Some((b.atan2(a), shear)));
@@ -871,17 +1044,31 @@ fn transforms(frames: &[(u32, Sample)]) -> Option<Vec<Tr>> {
             raw.push(None);
         }
     }
-    // A frame squashed flat has no rotation or skew of its own: its neighbour's.
-    let near = |i: usize| -> (f64, f64) {
-        (0..raw.len())
-            .filter_map(|j| raw.get(j).copied().flatten().map(|v| (i.abs_diff(j), v)))
-            .min_by_key(|(d, _)| *d)
-            .map_or((0.0, 0.0), |(_, v)| v)
-    };
-    let mut out: Vec<Tr> = Vec::with_capacity(frames.len());
-    let mut prev_r: Option<f64> = None;
-    for (i, (_, s)) in frames.iter().enumerate() {
-        let (rot, shear) = raw.get(i).copied().flatten().unwrap_or_else(|| near(i));
+    // A frame squashed flat has no rotation or skew of its own: its nearest neighbour's (the
+    // earlier one on a tie), found in one pass each way so long held tracks stay linear.
+    let mut before: Vec<Option<(usize, (f64, f64))>> = Vec::with_capacity(raw.len());
+    let mut last = None;
+    for (j, v) in raw.iter().enumerate() {
+        if let Some(v) = v {
+            last = Some((j, *v));
+        }
+        before.push(last);
+    }
+    let mut near = vec![(0.0, 0.0); raw.len()];
+    let mut after = None;
+    for (i, v) in raw.iter().enumerate().rev() {
+        if let Some(v) = v {
+            after = Some((i, *v));
+        }
+        near[i] = match (before[i], after) {
+            (Some((j, a)), Some((k, b))) => if i - j <= k - i { a } else { b },
+            (Some((_, a)), None) => a,
+            (None, Some((_, b))) => b,
+            (None, None) => (0.0, 0.0),
+        };
+    }
+    // One frame written with rotation `rot` and shear `shear`, if that gives its matrix back.
+    let build = |s: &Sample, (rot, shear): (f64, f64), prev_r: Option<f64>| -> Option<Tr> {
         let [a, b, c, d, e, f] = s.xf.m.map(f64::from);
         let (cr, sr) = (rot.cos(), rot.sin());
         // R(−r) · M = Shear · S: its diagonal holds the scales.
@@ -892,14 +1079,26 @@ fn transforms(frames: &[(u32, Sample)]) -> Option<Vec<Tr>> {
         if let Some(p) = prev_r {
             r += 360.0 * ((p - r) / 360.0).round();
         }
-        prev_r = Some(r);
         let tr = Tr { p: [e, f], r, sk: -shear.atan().to_degrees(), s: [sx * 100.0, sy * 100.0] };
         // The written transform must give the frame's matrix back.
         let m = compose(&tr);
         let scale = a.abs().max(b.abs()).max(c.abs()).max(d.abs()).max(1.0);
-        if m.iter().zip([a, b, c, d, e, f]).enumerate().any(|(k, (x, y))| (x - y).abs() > if k < 4 { 1e-5 * scale } else { 1e-3 }) {
-            return None;
-        }
+        let exact = !m.iter().zip([a, b, c, d, e, f]).enumerate().any(|(k, (x, y))| (x - y).abs() > if k < 4 { 1e-5 * scale } else { 1e-3 });
+        exact.then_some(tr)
+    };
+    let mut out: Vec<Tr> = Vec::with_capacity(frames.len());
+    let mut prev_r: Option<f64> = None;
+    for (i, (_, s)) in frames.iter().enumerate() {
+        let tr = match raw.get(i).copied().flatten() {
+            Some(rs) => build(s, rs, prev_r),
+            // A flat frame whose first column still has length, if the neighbour's rotation
+            // doesn't fit it, turns that column's way.
+            None => build(s, near[i], prev_r).or_else(|| {
+                let [a, b, ..] = s.xf.m.map(f64::from);
+                (a.hypot(b) > 1e-6).then(|| build(s, (b.atan2(a), 0.0), prev_r)).flatten()
+            }),
+        }?;
+        prev_r = Some(tr.r);
         out.push(tr);
     }
     Some(out)
@@ -915,15 +1114,27 @@ fn compose(t: &Tr) -> [f64; 6] {
 }
 
 /// The track matte a track shows through (a soft mask, ADR 0070), as a matte layer (`td`): each
-/// piece of the mask's artwork as a group, top first, with its paint and opacity.
-fn matte_layer(tr: &Track, ind: usize, w: &mut Writer<'_>) -> Option<Value> {
+/// piece of the mask's artwork as a group, top first, with its paint and opacity (or an image
+/// layer when the matte is a single placed bitmap).
+fn matte_layer(tr: &Track, ind: usize, assets: &mut Assets<'_>, w: &mut Writer<'_>) -> Option<Value> {
     let (_, looks) = tr.key.matte.as_ref()?;
+    if let [(_, _, _, _, Some(bitmap_id))] = looks.as_slice() {
+        let frames: Vec<(u32, Sample)> = tr.frames.iter().filter_map(|(t, s)| Some((*t, s.matte.as_ref()?.art.first()?.clone()))).collect();
+        let key = Key { shape: Vec::new(), fill: 0, stops: 0, stroke: None, bitmap: Some(*bitmap_id), masks: Vec::new(), blend: 0, matte: None, ..tr.key.clone() };
+        let piece = Track { key, name: format!("{} matte", tr.name), first: tr.first, last: tr.last, frames, first_index: 0 };
+        let mut l = layer(&piece, ind, assets, w);
+        l["td"] = json!(1);
+        return Some(l);
+    }
     let mut groups: Vec<Value> = Vec::with_capacity(looks.len());
-    for (k, (shape, _, _, stroke)) in looks.iter().enumerate().rev() {
+    for (k, (shape, _, _, stroke, bitmap)) in looks.iter().enumerate().rev() {
+        if bitmap.is_some() {
+            continue;
+        }
         let frames: Vec<(u32, Sample)> = tr.frames.iter().filter_map(|(t, s)| Some((*t, s.matte.as_ref()?.art.get(k)?.clone()))).collect();
-        let key = Key { shape: shape.clone(), stroke: *stroke, masks: Vec::new(), blend: 0, matte: None, ..tr.key.clone() };
+        let key = Key { shape: shape.clone(), stroke: *stroke, bitmap: None, masks: Vec::new(), blend: 0, matte: None, ..tr.key.clone() };
         let piece = Track { key, name: String::new(), first: tr.first, last: tr.last, frames, first_index: 0 };
-        if let Some(g) = layer(&piece, 0, w).get_mut("shapes").and_then(|v| v.get_mut(0)).map(Value::take) {
+        if let Some(g) = layer(&piece, 0, assets, w).get_mut("shapes").and_then(|v| v.get_mut(0)).map(Value::take) {
             groups.push(g);
         }
     }
@@ -933,9 +1144,82 @@ fn matte_layer(tr: &Track, ind: usize, w: &mut Writer<'_>) -> Option<Value> {
     }))
 }
 
-/// One track as a shape layer: its outlines, then (drawn on top first, as Lottie lists them)
-/// the stroke and the fill, and the group transform carrying its placement and opacity.
-fn layer(tr: &Track, ind: usize, w: &mut Writer<'_>) -> Value {
+/// One placed-bitmap track as a Lottie image layer (`ty: 2`) referencing `ref_id`.
+fn image_layer(tr: &Track, ind: usize, ref_id: &str, f: &[(u32, Sample)], w: &mut Writer<'_>) -> Value {
+    let first = f.first().map_or(tr.first, |(t, _)| *t);
+    let trs = decompose_transforms(f, false).unwrap_or_else(|| {
+        // Frame by frame: only a frame that no transform can write is hidden, and that is reported.
+        let mut prev_r: Option<f64> = None;
+        f.iter()
+            .map(|frame| {
+                let mut t = decompose_transforms(std::slice::from_ref(frame), false).and_then(|v| v.first().copied()).unwrap_or_else(|| {
+                    w.flags.insert("bitmaps squashed flat in a way a layer transform cannot write (hidden on those frames)");
+                    Tr { p: [f64::from(frame.1.xf.m[4]), f64::from(frame.1.xf.m[5])], r: prev_r.unwrap_or(0.0), sk: 0.0, s: [0.0, 0.0] }
+                });
+                if let Some(p) = prev_r {
+                    t.r += 360.0 * ((p - t.r) / 360.0).round();
+                }
+                prev_r = Some(t.r);
+                t
+            })
+            .collect()
+    });
+    let col = |g: &dyn Fn(&Tr) -> Vec<f64>| trs.iter().map(g).collect::<Vec<Vec<f64>>>();
+    let fit_p = |g: &dyn Fn(&Tr) -> Vec<f64>| fit(&Series { first, values: &col(g), tol: TOL_PX }, w.eases);
+    let (p, joint_steps) = fit_p(&|t| vec![t.p[0], t.p[1], 0.0]);
+    let ((px, x_steps), (py, y_steps)) = (fit_p(&|t| vec![t.p[0]]), fit_p(&|t| vec![t.p[1]]));
+    let pos = if px.len() + py.len() < p.len() {
+        w.stepped |= x_steps || y_steps;
+        json!({"s": true, "x": write_keys(&px, Enc::Scalar), "y": write_keys(&py, Enc::Scalar)})
+    } else {
+        w.stepped |= joint_steps;
+        write_keys(&p, Enc::Vector)
+    };
+    let opacity: Vec<Vec<f64>> = f.iter().map(|(_, s)| vec![f64::from(s.opacity) * 100.0]).collect();
+    let mut ks = json!({
+        "o": w.prop(first, &opacity, TOL_OPACITY, Enc::Scalar),
+        "r": w.prop(first, &col(&|t| vec![t.r]), TOL_DEG, Enc::Scalar),
+        "p": pos,
+        "a": {"a": 0, "k": [0, 0, 0]},
+        "s": w.prop(first, &col(&|t| vec![t.s[0], t.s[1], 100.0]), TOL_PCT, Enc::Vector),
+    });
+    if trs.iter().any(|t| t.sk.abs() > TOL_DEG) {
+        w.flags.insert("skewed bitmaps (layer skew is not supported by all Lottie players)");
+        ks["sk"] = w.prop(first, &col(&|t| vec![t.sk]), TOL_DEG, Enc::Scalar);
+        ks["sa"] = json!({"a": 0, "k": 0});
+    }
+    let mut out = json!({
+        "ddd": 0, "ind": ind, "ty": 2, "nm": tr.name, "refId": ref_id, "sr": 1, "ks": ks, "ao": 0,
+        "ip": tr.first, "op": tr.last + 1, "st": 0, "bm": tr.key.blend,
+    });
+    let masks = f.first().map_or(0, |(_, s)| s.masks.len());
+    if masks > 0 {
+        // Layer masks live in the layer's local space (before `ks`), so map stage-space masks
+        // through the inverse of each frame's transform.
+        let max_scale = f.iter().map(|(_, s)| f64::from(s.xf.mean_scale())).fold(1.0_f64, f64::max);
+        let mask_tol = (TOL_PX / max_scale).max(1e-3);
+        let list: Vec<Value> = (0..masks)
+            .map(|k| {
+                let values: Vec<Vec<f64>> = f
+                    .iter()
+                    .map(|(_, s)| {
+                        let inv = s.xf.inverse().unwrap_or(Affine::IDENTITY);
+                        s.masks.get(k).map(|b| b.transformed(&inv).flat()).unwrap_or_default()
+                    })
+                    .collect();
+                json!({"mode": "a", "inv": false, "pt": w.prop(first, &values, mask_tol, Enc::Shape(true)), "o": {"a": 0, "k": 100}, "x": {"a": 0, "k": 0}, "nm": format!("Mask {}", k + 1)})
+            })
+            .collect();
+        out["hasMask"] = json!(true);
+        out["masksProperties"] = Value::Array(list);
+    }
+    out
+}
+
+/// One track as a shape layer (`ty: 4`) or an image layer (`ty: 2`): for shapes, its outlines,
+/// then (drawn on top first, as Lottie lists them) the stroke and the fill, and the group
+/// transform carrying its placement and opacity.
+fn layer(tr: &Track, ind: usize, assets: &mut Assets<'_>, w: &mut Writer<'_>) -> Value {
     // Frame by frame there is one sample per frame; fill any gap with the frame before.
     let mut f: Vec<(u32, Sample)> = Vec::with_capacity(tr.frames.len());
     for (t, s) in &tr.frames {
@@ -943,6 +1227,11 @@ fn layer(tr: &Track, ind: usize, w: &mut Writer<'_>) -> Value {
             f.push((lt + 1, ls));
         }
         f.push((*t, s.clone()));
+    }
+    if let Some(bitmap_id) = tr.key.bitmap.map(BitmapId)
+        && let Some(ref_id) = assets.register(bitmap_id)
+    {
+        return image_layer(tr, ind, &ref_id, &f, w);
     }
     let first = f.first().map_or(tr.first, |(t, _)| *t);
     let moving = if w.eases.is_empty() { None } else { transforms(&f) };
@@ -1102,6 +1391,19 @@ mod tests {
 
     fn parse(e: &LottieExport) -> Value {
         serde_json::from_str(&e.json).unwrap()
+    }
+
+    #[test]
+    fn a_flat_frame_beside_a_turned_one_keeps_both_frames() {
+        // Squashed flat along y, then turned a quarter: the neighbour's turn can't write the flat frame.
+        let placed = |m: [f32; 6]| Sample { paths: Vec::new(), xf: Affine { m }, fill: None, stroke: None, bitmap: None, opacity: 1.0, masks: Vec::new(), matte: None };
+        let frames = [(0, placed([1.0, 0.0, 0.0, 0.0, 5.0, 5.0])), (1, placed([0.0, 1.0, -1.0, 0.0, 5.0, 5.0]))];
+        let trs = decompose_transforms(&frames, false).expect("both frames can be written");
+        for ((_, s), t) in frames.iter().zip(&trs) {
+            let m = compose(t);
+            assert!(m.iter().zip(s.xf.m).all(|(x, y)| (x - f64::from(y)).abs() < 1e-6), "{t:?} gives {m:?}, not {:?}", s.xf.m);
+        }
+        assert!(trs[1].s.iter().all(|v| v.abs() > 1.0), "the turned frame stays visible: {:?}", trs[1]);
     }
 
     /// A mask layer (in `mode`) whose artwork is a white-to-clear gradient, over a masked red square.
@@ -1501,7 +1803,7 @@ mod tests {
             stroke: Some(Stroke::new(Rgba::hex(0x00ff00), 10.0).with_profile(ProfilePreset::TaperEnd.profile())),
             fill_rule: FillRule::NonZero,
             merge: false,
-            warp: None,
+            warp: None, primitive: None,
         };
         let el = Element {
             id: ElementId(77),
@@ -1531,7 +1833,7 @@ mod tests {
                 stroke: Some(st),
                 fill_rule: FillRule::NonZero,
                 merge: false,
-                warp: None,
+                warp: None, primitive: None,
             };
             let el = Element {
                 id: ElementId(77),
@@ -1569,5 +1871,253 @@ mod tests {
         }));
         assert_eq!((st["lc"].clone(), st["lj"].clone()), (json!(2), json!(3)));
         assert_eq!((st["d"][0]["v"]["k"].as_f64(), st["d"][1]["v"]["k"].as_f64()), (Some(0.0), Some(10.0)));
+    }
+
+    fn tiny_bitmap(id: u64) -> (anicraft_doc::Bitmap, Vec<u8>) {
+        // 4×3 RGBA pixels, each distinct, including semi-transparency.
+        let mut rgba = Vec::with_capacity(4 * 3 * 4);
+        for y in 0..3u8 {
+            for x in 0..4u8 {
+                rgba.extend_from_slice(&[x * 60 + 20, y * 80 + 30, 200 - x * 30, if x == 3 && y == 2 { 128 } else { 255 }]);
+            }
+        }
+        let bmp = anicraft_doc::Bitmap::from_rgba(BitmapId(id), "logo.png", 4, 3, rgba.clone()).unwrap();
+        (bmp, rgba)
+    }
+
+    fn placed_bitmap_el(el_id: u64, bmp_id: u64, w: f32, h: f32, transform: Affine, color: anicraft_doc::ColorEffect) -> std::sync::Arc<anicraft_doc::Element> {
+        use anicraft_doc::{Element, ElementId, ElementKind, Shape};
+        let shape = Shape {
+            path: std::sync::Arc::new(Path::rect(0.0, 0.0, w, h)),
+            fill: Some(Paint::Bitmap { bitmap: BitmapId(bmp_id), repeat: false, matrix: Affine::IDENTITY }),
+            stroke: None,
+            fill_rule: FillRule::NonZero,
+            merge: false,
+            warp: None,
+            primitive: None,
+        };
+        std::sync::Arc::new(Element { id: ElementId(el_id), name: "logo.png".into(), transform, color, kind: ElementKind::Shape(shape) })
+    }
+
+    #[test]
+    fn a_scaled_up_bitmap_outline_is_compared_on_the_stage() {
+        use anicraft_doc::{ColorEffect, Keyframe};
+        use std::sync::Arc;
+        let ty = |outline_w: f32| {
+            let (bmp, _) = tiny_bitmap(10);
+            let mut doc = Document::default();
+            doc.bitmaps.push(Arc::new(bmp));
+            let mut k0 = Keyframe::new(0, 1);
+            k0.elements = vec![placed_bitmap_el(70, 10, outline_w, 3.0, Affine::scale(1000.0, 1000.0), ColorEffect::Alpha(1.0))];
+            Arc::make_mut(&mut doc.timeline_mut(0).layers[0]).keyframes = vec![Arc::new(k0)];
+            let v = parse(&to_lottie(&doc, "logo", 0, 0, false));
+            v["layers"][0]["ty"].as_u64()
+        };
+        // The exact rectangle is still an image layer at a large scale.
+        assert_eq!(ty(4.0), Some(2));
+        // 0.005 bitmap pixels short is five stage pixels: the cropped fill stays a shape.
+        assert_ne!(ty(3.995), Some(2));
+
+        // A top edge bowed 0.0002 bitmap pixels, which the shape writer straightens, still
+        // clips 1.5 stage pixels at 10000×: it stays a shape. The same edge as an exactly
+        // straight cubic is still an image.
+        let edge = |bow: f32| {
+            let (bmp, _) = tiny_bitmap(10);
+            let mut doc = Document::default();
+            doc.bitmaps.push(Arc::new(bmp));
+            let mut el = placed_bitmap_el(70, 10, 4.0, 3.0, Affine::scale(10_000.0, 10_000.0), ColorEffect::Alpha(1.0));
+            let mut path = Path::new();
+            path.move_to(Vec2::new(0.0, 0.0))
+                .cubic_to(Vec2::new(4.0 / 3.0, bow), Vec2::new(8.0 / 3.0, bow), Vec2::new(4.0, 0.0))
+                .line_to(Vec2::new(4.0, 3.0))
+                .line_to(Vec2::new(0.0, 3.0))
+                .close();
+            if let anicraft_doc::ElementKind::Shape(s) = &mut Arc::make_mut(&mut el).kind {
+                s.path = Arc::new(path);
+            }
+            let mut k0 = Keyframe::new(0, 1);
+            k0.elements = vec![el];
+            Arc::make_mut(&mut doc.timeline_mut(0).layers[0]).keyframes = vec![Arc::new(k0)];
+            parse(&to_lottie(&doc, "logo", 0, 0, false))["layers"][0]["ty"].as_u64()
+        };
+        assert_eq!(edge(0.0), Some(2));
+        assert_ne!(edge(0.0002), Some(2));
+    }
+
+    #[test]
+    fn near_duplicate_closing_vertex_is_not_exported_as_image_layer() {
+        use anicraft_doc::{ColorEffect, Keyframe};
+        use std::sync::Arc;
+        let export = |path: Path| {
+            let (bmp, _) = tiny_bitmap(10);
+            let mut doc = Document::default();
+            doc.bitmaps.push(Arc::new(bmp));
+            let mut el = placed_bitmap_el(70, 10, 4.0, 3.0, Affine::scale(10_000.0, 10_000.0), ColorEffect::Alpha(1.0));
+            if let anicraft_doc::ElementKind::Shape(s) = &mut Arc::make_mut(&mut el).kind {
+                s.path = Arc::new(path);
+            }
+            let mut k0 = Keyframe::new(0, 1);
+            k0.elements = vec![el];
+            Arc::make_mut(&mut doc.timeline_mut(0).layers[0]).keyframes = vec![Arc::new(k0)];
+            to_lottie(&doc, "logo", 0, 0, false)
+        };
+        let rect_with_closing = |end: Vec2| {
+            let mut path = Path::new();
+            path.move_to(Vec2::new(0.0, 0.0))
+                .line_to(Vec2::new(4.0, 0.0))
+                .line_to(Vec2::new(4.0, 3.0))
+                .line_to(Vec2::new(0.0, 3.0))
+                .line_to(end)
+                .close();
+            path
+        };
+
+        // An extra vertex near the start is ~0.69 stage px off at 10000×: not an image layer.
+        let clipped = export(rect_with_closing(Vec2::new(0.000069, 0.000069)));
+        assert_eq!(clipped.layers, 0);
+        assert_eq!(parse(&clipped)["layers"][0]["ty"].as_u64(), None);
+        assert_eq!(clipped.report.get("bitmap fills (not exported yet)"), Some(&1), "{:?}", clipped.report);
+
+        // An exact repeated closing vertex stays eligible as an image layer.
+        let exact = export(rect_with_closing(Vec2::new(0.0, 0.0)));
+        assert_eq!(exact.layers, 1);
+        assert_eq!(parse(&exact)["layers"][0]["ty"].as_u64(), Some(2));
+        assert!(exact.report.is_empty(), "{:?}", exact.report);
+    }
+
+    #[test]
+    fn straight_cubic_handles_anywhere_on_chord_stay_eligible() {
+        use anicraft_doc::{ColorEffect, Keyframe};
+        use std::sync::Arc;
+        let export = |c1: Vec2, c2: Vec2, scale: f32| {
+            let (bmp, _) = tiny_bitmap(10);
+            let mut doc = Document::default();
+            doc.bitmaps.push(Arc::new(bmp));
+            let mut el = placed_bitmap_el(70, 10, 4.0, 3.0, Affine::scale(scale, scale), ColorEffect::Alpha(1.0));
+            let mut path = Path::new();
+            path.move_to(Vec2::new(0.0, 0.0))
+                .cubic_to(c1, c2, Vec2::new(4.0, 0.0))
+                .line_to(Vec2::new(4.0, 3.0))
+                .line_to(Vec2::new(0.0, 3.0))
+                .close();
+            if let anicraft_doc::ElementKind::Shape(s) = &mut Arc::make_mut(&mut el).kind {
+                s.path = Arc::new(path);
+            }
+            let mut k0 = Keyframe::new(0, 1);
+            k0.elements = vec![el];
+            Arc::make_mut(&mut doc.timeline_mut(0).layers[0]).keyframes = vec![Arc::new(k0)];
+            to_lottie(&doc, "logo", 0, 0, false)
+        };
+
+        // Quarter and three-quarter handles draw the exact straight top edge.
+        for scale in [1.0, 10_000.0] {
+            let straight = export(Vec2::new(1.0, 0.0), Vec2::new(3.0, 0.0), scale);
+            assert_eq!(straight.layers, 1, "scale {scale}");
+            assert_eq!(parse(&straight)["layers"][0]["ty"].as_u64(), Some(2), "scale {scale}");
+            assert!(straight.report.is_empty(), "scale {scale}: {:?}", straight.report);
+        }
+
+        // Handles collinear with the edge but outside its endpoints overshoot and are rejected.
+        let overshoot = export(Vec2::new(-1.0, 0.0), Vec2::new(5.0, 0.0), 1.0);
+        assert_eq!(overshoot.layers, 0);
+        assert_eq!(overshoot.report.get("bitmap fills (not exported yet)"), Some(&1), "{:?}", overshoot.report);
+
+        // Handles off the chord bow the edge and are rejected.
+        let bowed = export(Vec2::new(1.0, 0.5), Vec2::new(3.0, 0.5), 1.0);
+        assert_eq!(bowed.layers, 0);
+        assert_eq!(bowed.report.get("bitmap fills (not exported yet)"), Some(&1), "{:?}", bowed.report);
+    }
+
+    #[test]
+    fn placed_bitmap_exports_as_embedded_asset_and_tweened_image_layer() {
+        use anicraft_doc::{ColorEffect, Easing, Keyframe, Tween, TweenKind, base64_decode, decode_png};
+        use std::sync::Arc;
+        let (bmp, rgba) = tiny_bitmap(10);
+        let mut doc = Document::default();
+        doc.bitmaps.push(Arc::new(bmp));
+        let a = Affine::translate(10.0, 20.0);
+        let b = Affine::translate(110.0, 60.0).mul(&Affine::scale(2.0, 3.0));
+        let mut k0 = Keyframe::new(0, 10);
+        k0.elements = vec![placed_bitmap_el(70, 10, 4.0, 3.0, a, ColorEffect::Alpha(1.0))];
+        k0.tween = Some(Tween::new(Easing::Classic(-50.0), TweenKind::Classic));
+        let mut k1 = Keyframe::new(10, 5);
+        // Different element id on the end keyframe, as XFL files store it: still one track.
+        k1.elements = vec![placed_bitmap_el(71, 10, 4.0, 3.0, b, ColorEffect::Alpha(0.5))];
+        Arc::make_mut(&mut doc.timeline_mut(0).layers[0]).keyframes = vec![Arc::new(k0), Arc::new(k1)];
+
+        let e = to_lottie(&doc, "logo", 0, 14, false);
+        assert!(e.report.is_empty(), "no report for a tweened placed bitmap: {:?}", e.report);
+        assert_eq!(e.layers, 1);
+        let v = parse(&e);
+        let assets = v["assets"].as_array().unwrap();
+        assert_eq!(assets.len(), 1);
+        assert_eq!((assets[0]["w"].as_u64(), assets[0]["h"].as_u64(), assets[0]["u"].as_str(), assets[0]["e"].as_u64()), (Some(4), Some(3), Some(""), Some(1)));
+        let b64 = assets[0]["p"].as_str().unwrap().strip_prefix("data:image/png;base64,").expect("PNG data URI");
+        let decoded = decode_png(&base64_decode(b64).expect("valid base64")).expect("valid PNG");
+        assert_eq!((decoded.width, decoded.height, decoded.rgba), (4, 3, rgba));
+
+        let layers = v["layers"].as_array().unwrap();
+        assert_eq!(layers.len(), 1);
+        assert_eq!(layers[0]["ty"], 2);
+        assert_eq!(layers[0]["refId"], assets[0]["id"]);
+        let ks = &layers[0]["ks"];
+        let p_keys = keys_of(&ks["p"]);
+        let s_keys = keys_of(&ks["s"]);
+        let o_keys = keys_of(&ks["o"]);
+        assert!(p_keys.len() < 4, "few eased position keys: {p_keys:?}");
+        assert!(s_keys.len() < 4, "few eased scale keys: {s_keys:?}");
+        assert!(o_keys.len() < 4, "few eased opacity keys: {o_keys:?}");
+        for f in 0..=14 {
+            let p = crate::lottie_keys::value_at(&p_keys, f64::from(f)).unwrap();
+            let s = crate::lottie_keys::value_at(&s_keys, f64::from(f)).unwrap();
+            let want = evaluate(&doc, f).items[0].transform.m;
+            assert!((p[0] - f64::from(want[4])).abs() < 1e-2 && (p[1] - f64::from(want[5])).abs() < 1e-2, "frame {f}: {p:?} vs {want:?}");
+            assert!((s[0] / 100.0 - f64::from(want[0])).abs() < 1e-2 && (s[1] / 100.0 - f64::from(want[3])).abs() < 1e-2, "frame {f}: {s:?} vs {want:?}");
+        }
+    }
+
+    #[test]
+    fn placed_bitmaps_deduplicate_keep_order_and_report_fills_and_colour_effects() {
+        use anicraft_doc::{ColorEffect, Element, ElementId, ElementKind, Shape};
+        use std::sync::Arc;
+        let (bmp, _) = tiny_bitmap(10);
+        let mut doc = Document::default();
+        doc.bitmaps.push(Arc::new(bmp));
+        let mid_shape = Arc::new(Element {
+            id: ElementId(72),
+            name: String::new(),
+            transform: Affine::IDENTITY,
+            color: ColorEffect::default(),
+            kind: ElementKind::Shape(Shape::filled(Path::rect(0.0, 0.0, 20.0, 20.0), Paint::Solid(Rgba::BLACK))),
+        });
+        // A repeating bitmap fill on a rectangle: stays reported, not an image layer.
+        let fill_el = Arc::new(Element {
+            id: ElementId(74),
+            name: String::new(),
+            transform: Affine::IDENTITY,
+            color: ColorEffect::default(),
+            kind: ElementKind::Shape(Shape::filled(
+                Path::rect(0.0, 0.0, 40.0, 30.0),
+                Paint::Bitmap { bitmap: BitmapId(10), repeat: true, matrix: Affine::IDENTITY },
+            )),
+        });
+        let layer = Arc::make_mut(&mut doc.timeline_mut(0).layers[0]);
+        layer.keyframe_mut(0).unwrap().elements = vec![
+            placed_bitmap_el(70, 10, 4.0, 3.0, Affine::translate(5.0, 5.0), ColorEffect::default()),
+            mid_shape,
+            placed_bitmap_el(71, 10, 4.0, 3.0, Affine::translate(20.0, 10.0), ColorEffect::Tint { color: Rgba::new(1.0, 0.0, 0.0, 1.0), amount: 0.5 }),
+            fill_el,
+        ];
+        let e = to_lottie(&doc, "mix", 0, 0, false);
+        let v = parse(&e);
+        // One deduplicated asset shared by both image layers.
+        assert_eq!(v["assets"].as_array().unwrap().len(), 1);
+        let layers = v["layers"].as_array().unwrap();
+        // Top-first Lottie order: top image (71), middle shape (72), bottom image (70); fill_el dropped.
+        let types: Vec<u64> = layers.iter().map(|l| l["ty"].as_u64().unwrap()).collect();
+        assert_eq!(types, [2, 4, 2]);
+        assert_eq!(layers[0]["refId"], layers[2]["refId"]);
+        assert_eq!(e.report.get("bitmap fills (not exported yet)"), Some(&1), "{:?}", e.report);
+        assert!(e.report.keys().any(|k| k.contains("colour effects on bitmaps")), "{:?}", e.report);
     }
 }

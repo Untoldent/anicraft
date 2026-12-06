@@ -332,9 +332,22 @@ pub struct FrameSound {
     /// Plays again and again: to the movie's end (event) or the span's end (stream).
     #[serde(default, rename = "loop", skip_serializing_if = "is_false")]
     pub looping: bool,
-    /// Its volume envelope per channel (ADR 0039).
+    /// Its volume envelope per channel (ADR 0039). A custom envelope's times count from where
+    /// the sound is first heard (its in point), repeats included.
     #[serde(default, skip_serializing_if = "SoundEffect::is_none")]
     pub effect: SoundEffect,
+    /// Its in point (ADR 0140): the frame of the sound, at the sound's own rate, where each
+    /// play starts. Read through [`FrameSound::window`], which keeps it inside the sound.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub in_frames: u64,
+    /// Its out point: the frame of the sound where each play ends (`None`: the sound's end).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out_frames: Option<u64>,
+    /// Frames of its first play already gone by when it starts: what Split Audio leaves on the
+    /// second half of a sound that repeats or loops, so the plays after the cut still run from
+    /// the in point to the out point. Read through [`FrameSound::offset`].
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub offset_frames: u64,
 }
 
 fn one() -> u32 {
@@ -346,17 +359,81 @@ fn is_one(n: &u32) -> bool {
 fn is_false(b: &bool) -> bool {
     !*b
 }
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// One play of a frame sound at some rate: its length, and how much of the first play has
+/// gone by when the sound starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Play {
+    pub once: u64,
+    pub lead: u64,
+}
 
 impl FrameSound {
     pub fn new(sound: SoundId) -> FrameSound {
-        FrameSound { sound, sync: SoundSync::Event, repeat: 1, looping: false, effect: SoundEffect::None }
+        FrameSound { sound, sync: SoundSync::Event, repeat: 1, looping: false, effect: SoundEffect::None, in_frames: 0, out_frames: None, offset_frames: 0 }
     }
 
-    /// How long it is heard from its start when nothing stops it, in output frames: `once` is
-    /// one play, `span` its keyframe's span and `rest` (for an event loop) the time left in the
-    /// movie.
-    pub fn heard(&self, once: u64, span: u64, rest: u64) -> u64 {
-        let repeats = once.saturating_mul(u64::from(self.repeat.clamp(1, MAX_REPEAT)));
+    /// The part of a sound `total` frames long that one play covers: its first frame and its
+    /// length (ADR 0140). Whatever a file holds, the part lies inside the sound; an in point at
+    /// or past the out point (or the sound's end) leaves nothing, and the sound is silent.
+    pub fn window(&self, total: u64) -> (u64, u64) {
+        let first = self.in_frames.min(total);
+        let end = self.out_frames.map_or(total, |o| o.min(total)).max(first);
+        (first, end - first)
+    }
+
+    /// Sets its in and out points from an Animate file's (ADR 0140): samples at 44.1 kHz
+    /// whatever the sound's own rate (`out`: `None` for the sound's end), for a sound `total`
+    /// frames long at `rate`. `false`, leaving it as it was, when the points aren't times or
+    /// leave nothing to play.
+    pub fn set_points_44k(&mut self, a: f64, b: Option<f64>, rate: u32, total: u64) -> bool {
+        let frames = |at: f64| (at.is_finite() && at >= 0.0).then(|| (at / 44_100.0 * f64::from(rate)).round() as u64);
+        let (Some(first), Some(end)) = (frames(a), b.map_or(Some(None), |b| frames(b).map(Some))) else { return false };
+        let trimmed = FrameSound { in_frames: first, out_frames: end.filter(|e| *e < total), ..self.clone() };
+        let fits = trimmed.window(total).1 > 0;
+        if fits {
+            *self = trimmed;
+        }
+        fits
+    }
+
+    /// Whether it plays the whole of a sound `total` frames long.
+    pub fn is_whole(&self, total: u64) -> bool {
+        self.window(total) == (0, total) && self.offset(total) == 0
+    }
+
+    /// Frames of the first play gone by when it starts, inside one play.
+    pub fn offset(&self, total: u64) -> u64 {
+        match self.window(total).1 {
+            0 => 0,
+            len => self.offset_frames % len,
+        }
+    }
+
+    /// One play of it at `rate`, for a sound `total` frames long at `sound_rate`.
+    pub fn play(&self, total: u64, sound_rate: u32, rate: u32) -> Play {
+        Play { once: Voice::frames_at(self.window(total).1, sound_rate, rate), lead: Voice::frames_at(self.offset(total), sound_rate, rate) }
+    }
+
+    /// The frames of the movie one play lasts at `fps` (rounded up, at least 1): what Place
+    /// Sound makes room for.
+    pub fn movie_frames(&self, sound: &Sound, fps: f32) -> u32 {
+        let fps = if fps.is_finite() && fps > 0.0 { f64::from(fps) } else { 24.0 };
+        let seconds = self.window(sound.frames).1 as f64 / f64::from(sound.rate.max(1));
+        ((seconds * fps).ceil() as u32).max(1)
+    }
+
+    /// How long it is heard from its start when nothing stops it, in output frames: `play` is
+    /// one play of it, `span` its keyframe's span and `rest` (for an event loop) the time left
+    /// in the movie.
+    pub fn heard(&self, play: Play, span: u64, rest: u64) -> u64 {
+        if play.once == 0 {
+            return 0;
+        }
+        let repeats = play.once.saturating_mul(u64::from(self.repeat.clamp(1, MAX_REPEAT))).saturating_sub(play.lead);
         match (self.sync, self.looping) {
             (SoundSync::Stream, true) => span,
             (SoundSync::Stream, false) => repeats.min(span),
@@ -370,7 +447,7 @@ impl FrameSound {
     /// the envelope editor shows).
     pub fn heard_seconds(&self, sound: &Sound, span: u32, rest: u32, fps: f32) -> f64 {
         let rate = sound.rate.max(1);
-        let frames = self.heard(sound.frames, frame_start(u64::from(span), fps, rate), frame_start(u64::from(rest), fps, rate));
+        let frames = self.heard(self.play(sound.frames, rate, rate), frame_start(u64::from(span), fps, rate), frame_start(u64::from(rest), fps, rate));
         frames as f64 / f64::from(rate)
     }
 }
@@ -387,7 +464,8 @@ pub fn frame_start(frame: u64, fps: f32, rate: u32) -> u64 {
 fn voice(pcm: &Arc<Pcm>, fs: &FrameSound, at: u64, skip: u64, heard: u64, fade: u64, limit: u64, gain: f32, rate: u32) -> Option<Voice> {
     let kind = if fs.sync == SoundSync::Stream { VoiceKind::Stream } else { VoiceKind::Event };
     let end = at.saturating_add(heard.saturating_sub(skip)).min(limit);
-    (end > at).then(|| Voice { pcm: pcm.clone(), kind, at, end, gain, skip, envelope: fs.effect.envelope(fade, rate) })
+    let (first, frames) = fs.window(pcm.frames() as u64);
+    (end > at).then(|| Voice { pcm: pcm.clone(), kind, at, end, gain, skip, envelope: fs.effect.envelope(fade, rate), first, frames, lead: fs.offset(pcm.frames() as u64) })
 }
 
 /// Most timeline stretches the layout follows (a stretch is a symbol's timeline shown over a
@@ -617,7 +695,7 @@ pub fn voices(doc: &Document, rate: u32) -> Vec<Voice> {
             _ => {}
         }
         let Some(dec) = doc.sound(sound).and_then(Sound::decoded) else { continue };
-        let heard = p.fs.heard(Voice::play_frames(&dec.pcm, rate), p.span, movie_end.saturating_sub(p.at));
+        let heard = p.fs.heard(p.fs.play(dec.pcm.frames() as u64, dec.pcm.rate, rate), p.span, movie_end.saturating_sub(p.at));
         if let Some(v) = voice(&dec.pcm, &p.fs, p.at, p.skip, heard, heard, p.limit, p.gain, rate) {
             out.push((sound, v));
         }
@@ -655,11 +733,11 @@ pub fn trigger(doc: &Document, playing: &mut Vec<(SoundId, Voice)>, started: &[S
             _ => {}
         }
         let Some(dec) = doc.sound(id).and_then(Sound::decoded) else { continue };
-        let once = Voice::play_frames(&dec.pcm, rate);
+        let play = s.sound.play(dec.pcm.frames() as u64, dec.pcm.rate, rate);
         let span = frame_start(u64::from(s.span), doc.stage.fps, rate);
         let endless = s.sound.sync != SoundSync::Stream && s.sound.looping;
-        let heard = s.sound.heard(once, span, u64::MAX - at);
-        if let Some(v) = voice(&dec.pcm, &s.sound, at, 0, heard, if endless { once } else { heard }, u64::MAX, s.gain, rate) {
+        let heard = s.sound.heard(play, span, u64::MAX - at);
+        if let Some(v) = voice(&dec.pcm, &s.sound, at, 0, heard, if endless { play.once } else { heard }, u64::MAX, s.gain, rate) {
             playing.push((id, v));
         }
     }

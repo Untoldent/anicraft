@@ -99,6 +99,20 @@
         <array><string>xfl</string></array>
       </dict>
     </dict>
+    <dict>
+      <!-- dotLottie (ADR 0146): a zip archive holding Lottie animations. -->
+      <key>UTTypeIdentifier</key>
+      <string>ai.storyteller.anicraft.lottie</string>
+      <key>UTTypeDescription</key>
+      <string>dotLottie Animation</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>lottie</string></array>
+      </dict>
+    </dict>
   </array>
 
   <key>CFBundleDocumentTypes</key>
@@ -127,6 +141,7 @@
       <array>
         <string>ai.storyteller.anicraft.fla</string>
         <string>ai.storyteller.anicraft.xfl</string>
+        <string>ai.storyteller.anicraft.lottie</string>
       </array>
     </dict>
   </array>

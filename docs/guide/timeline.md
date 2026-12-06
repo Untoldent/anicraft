@@ -86,9 +86,9 @@ The camera layer is left alone.
 
 To work on one layer without the others' rows in the way, click the **View only the active
 layer** button beside the **Layers** heading (the one after the parenting view's): the timeline
-shows the active layer's row alone, following you as you pick another layer (with the arrow
-keys or the stage). The other layers stay on the stage, and their settings are untouched.
-Click the button again to see every row.
+shows the active layer's row alone (or an active folder with the layers inside it), following you
+as you pick another layer (with the arrow keys or the stage). The other layers stay on the stage,
+and their settings are untouched. Click the button again to see every row.
 
 To give the frames more room, drag the line between the layer names and the frames to the left
 (or to the right for long layer names). Double-click the line to put it back. AniCraft remembers
@@ -113,6 +113,12 @@ once, the layer's name, whether it shows and is locked, its type (Normal, Mask, 
 or Guided), its outline colour, outlines, onion skin, opacity and height. **OK** applies
 everything as one undo step; **Cancel** changes nothing.
 
+With **several layers selected** (see [Selecting several layers](#selecting-several-layers))
+the window is for all of them. It shows the first layer's settings and says **mixed** beside a
+row where the layers differ. **OK** sets what you changed in the window on every selected
+layer, and leaves the rows you didn't touch as each layer had them. A name belongs to one
+layer, so the Name field is off.
+
 ### Layer opacity
 
 **Opacity** in Layer Properties sets how strongly a layer shows, from 0 to 100 %. For the usual
@@ -127,7 +133,35 @@ Layer opacity is part of your movie: you see it on the stage, in Test Movie and 
 export. (Animate's *Transparent* layer setting is only a view while you work; to see through
 a layer while tracing without changing the movie, use **View as Outlines** instead.)
 
-Layer Properties works on one layer at a time. Editing several layers at once isn't there yet.
+### Layer effects
+
+A layer can have a **colour effect**, a **blend mode** and **filters** of its own. They apply
+to everything the layer draws, together: a Glow on a layer glows around the layer's whole
+picture, and a blend mode blends that picture with the layers below.
+
+Click the layer, and in Properties open **Layer effects**. **Apply to** chooses how far the
+effects reach:
+
+* **Whole layer**: every frame of the layer.
+* **This keyframe**: only the keyframe at the playhead, for as long as it lasts. With a
+  classic or shape tween on it, the colour effect and the filters change smoothly into the next
+  keyframe's, so a layer can fade, blur or change colour over time. The blend mode stays the
+  first keyframe's.
+
+Both can be set on the same layer: the keyframe's effects apply first and the layer's on top.
+If both have a blend mode, the keyframe's is used.
+
+The rows are the ones an instance has (see [Colour effects](drawing.md#colour-effects) and
+[Filters and blend modes](drawing.md#filters-and-blend-modes)): drag filters to reorder them,
+switch one off with its eye, copy and paste them, and apply presets. **Remove Effects** clears
+all three.
+
+With several layers selected, a change applies to all of them, and a row where they differ says
+**mixed**.
+
+Layer effects are part of your movie: they show on the stage, in Test Movie and in every
+export. (Lottie has no filters, and its export report says so.) Folders, the camera layer, mask
+layers and guide layers take no effects. Effects in an Animate file aren't read yet.
 
 ### Folders
 
@@ -279,6 +313,37 @@ After you click in the timeline, plain **Ctrl+X**, **Ctrl+C** and **Ctrl+V** wor
 too. Pasting inserts the frames, as in Animate. Frames copied from several layers paste onto
 the layers below the one you paste into, and AniCraft creates any layers that are missing.
 Symbols travel with the frames, even into another document.
+
+### Reverse Frames
+
+**Modify › Timeline › Reverse Frames** (also in the frames' right-click menu) plays frames
+backwards. Select the frames to reverse; with no frames selected, the whole layer is reversed.
+
+* Drawings change places and keep the time each was held. If you select only the first frame
+  of a long last hold, that hold stays at the end: three drawings followed by a long pause
+  become the three drawings in reverse order, followed by the same pause. Select the whole
+  hold to move it to the front. This is where AniCraft differs from Animate on purpose.
+* Tweens run the other way, with their eases played backwards, so the motion is the same film
+  run in reverse. A selection that cuts a tween part-way grows to the keyframes at its ends.
+* A motion tween is reversed inside its own span: its curves, its path and its pinned anchors.
+* A keyframe moves whole, with its label, sound and frame script.
+
+### Convert to Frame-by-Frame Animation
+
+**Modify › Timeline › Convert to Frame-by-Frame Animation** turns the tween at the playhead
+(or every tween your selected frames touch) into keyframes, one per frame, each holding what
+that frame showed. It works on classic, shape and motion tweens and on tweened armature poses.
+Use it when you want to redraw a tween by hand. From the command line, `every` makes a
+keyframe every second or third frame instead ("on twos", "on threes").
+
+### Distribute to Keyframes
+
+Select several objects on one keyframe and choose **Modify › Timeline › Distribute to
+Keyframes** (or right-click them on the stage): each object gets a keyframe of its own, one
+frame after another, the bottom object first. It is a quick way to turn drawings made side by
+side, or a set of imported pictures, into an animation. Objects you didn't select stay on the
+first keyframe. If the keyframe is held for fewer frames than there are objects, frames are
+added and the keyframes after it move right; nothing is overwritten.
 
 ### Frame labels
 

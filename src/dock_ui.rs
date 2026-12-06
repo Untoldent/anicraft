@@ -177,6 +177,7 @@ pub fn panel_icon(p: Panel) -> Icon {
         Panel::Align => Icon::AlignLeft,
         Panel::Colour => Icon::Ink,
         Panel::Swatches => Icon::PanelSwatches,
+        Panel::FramePicker => Icon::PanelFramePicker,
         Panel::Library => Icon::PanelLibrary,
         Panel::MovieExplorer => Icon::PanelExplorer,
         Panel::History => Icon::PanelHistory,
@@ -973,6 +974,10 @@ pub fn panel_body(app: &mut App, ui: &mut egui::Ui, p: Panel) {
                 held(ui);
                 pad(12, 8).show(ui, |ui| crate::swatches_panel::panel(app, ui))
             });
+        }
+        // Its frames scroll in their own area, under controls that stay in view.
+        Panel::FramePicker => {
+            pad(12, 8).show(ui, |ui| crate::frame_picker::panel(app, ui));
         }
         Panel::Library => {
             scroll("library_dock").show(ui, |ui| {

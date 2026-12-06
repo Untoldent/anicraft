@@ -363,3 +363,33 @@ fn a_sampled_ease_becomes_a_custom_curve_through_its_samples() {
     assert_eq!(short.points().len(), 3);
     assert!((short.apply(0.5) - 0.8).abs() < 1e-3);
 }
+
+/// An Animate file's tween `acceleration` runs the other way from Classic Ease's strength:
+/// Flash 8's own exported frames of a tween at +100 start slowly and speed up, and at −100
+/// start quickly and slow down.
+#[test]
+fn an_animate_acceleration_eases_the_way_flash_draws_it() {
+    let starts_slowly = Easing::from_flash_acceleration(100.0);
+    let starts_quickly = Easing::from_flash_acceleration(-100.0);
+    assert!(starts_slowly.apply(0.25) < 0.25, "{starts_slowly:?}");
+    assert!(starts_quickly.apply(0.25) > 0.25, "{starts_quickly:?}");
+    assert_eq!(Easing::from_flash_acceleration(0.0), Easing::Linear);
+}
+
+#[test]
+fn a_reversed_ease_plays_the_ease_backwards() {
+    let sampled = Easing::Sampled(Arc::new(SampledEase::new("Wobble", "p", "wobble", (0..=64).map(|i| (i as f32 / 64.0).powf(1.7)).collect())));
+    for e in all().into_iter().chain([sampled]) {
+        let back = e.reversed();
+        // A plug-in's table becomes the curve through its samples: close, not exact.
+        let tolerance = if e.sampled().is_some() { 2e-2 } else { 2e-3 };
+        for i in 0..=100 {
+            let t = i as f32 / 100.0;
+            assert!((back.apply(t) - (1.0 - e.apply(1.0 - t))).abs() < tolerance, "{} at {t}: {} vs {}", e.label(), back.apply(t), 1.0 - e.apply(1.0 - t));
+        }
+        if e.family().is_some() {
+            assert_eq!(back.reversed(), e, "twice reversed is the ease itself");
+        }
+    }
+    assert_eq!((Easing::QuadIn.reversed(), Easing::BackInOut.reversed()), (Easing::QuadOut, Easing::BackInOut));
+}

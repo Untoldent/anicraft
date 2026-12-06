@@ -41,30 +41,12 @@ mv "$bin/anicraft-cli" "$bin/anicraft-nightly-cli"
 cmp "$stage/bin/anicraft" "$bin/.anicraft-nightly/anicraft"
 cmp "$stage/bin/anicraft-cli" "$bin/anicraft-nightly-cli"
 
-# No stable desktop entry, AppStream id, icon or MIME package can reach an Arch Nightly install.
-apps="$pack/share/applications"
-nightly_id=ai.storyteller.anicraft.nightly-v1
-[[ -f "$apps/$nightly_id.desktop" && ! -e "$apps/ai.storyteller.anicraft.desktop" ]]
-for line in 'Name=AniCraft Nightly' 'Exec=anicraft-nightly %f' 'TryExec=anicraft-nightly' \
-  "Icon=$nightly_id" "StartupWMClass=$nightly_id"; do
-  grep -qxF "$line" "$apps/$nightly_id.desktop" || { echo "missing desktop line: $line" >&2; exit 1; }
-done
-# `! grep` is not a condition: errexit skips it, so a match would pass. Fail explicitly.
-if grep -q '^MimeType=' "$apps/$nightly_id.desktop"; then
-  echo 'FAIL: the Nightly desktop entry still declares MimeType' >&2
-  exit 1
-fi
-meta="$pack/share/metainfo/$nightly_id.metainfo.xml"
-[[ -f "$meta" && ! -e "$pack/share/metainfo/ai.storyteller.anicraft.metainfo.xml" ]]
-grep -qF "<id>$nightly_id</id>" "$meta"
-grep -qF '<name>AniCraft Nightly</name>' "$meta"
-grep -qF '<binary>anicraft-nightly</binary>' "$meta"
-if grep -qF '<mediatype>' "$meta"; then
-  echo 'FAIL: the Nightly AppStream file still declares a mediatype' >&2
-  exit 1
-fi
-[[ ! -e "$pack/share/mime" ]]
-[[ -f "$pack/share/icons/hicolor/256x256/apps/$nightly_id.png" ]]
+# share/ keeps the canonical ai.storyteller.anicraft IDs so craft-common-actions' arch-package.sh
+# derives pkgname=ai.storyteller.anicraft.nightly and performs all nightly renames itself.
+[[ -f "$pack/share/applications/ai.storyteller.anicraft.desktop" ]]
+[[ ! -e "$pack/share/applications/ai.storyteller.anicraft.nightly-v1.desktop" ]]
+[[ -f "$pack/share/metainfo/ai.storyteller.anicraft.metainfo.xml" ]]
+[[ -f "$pack/share/mime/packages/ai.storyteller.anicraft.xml" ]]
 
 export HOME="$work/home with space"
 unset XDG_DATA_HOME

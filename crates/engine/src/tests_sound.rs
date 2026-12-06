@@ -403,3 +403,149 @@ fn hostile_envelopes_are_refused_or_tamed_and_always_mix() {
     assert!(accepted >= 40, "well-formed envelopes still apply ({accepted})");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn in_and_out_points_are_what_every_export_plays() {
+    let dir = temp_dir("trim");
+    let (mut s, id) = session_with_sound(&dir);
+    let src = source();
+    // Frames 500..1500 of the sound: one play fits one movie frame.
+    let v = run(&mut s, "sound.place", json!({"sound": id, "frame": 0, "extend": true, "in_sec": 0.0625, "out_sec": 0.1875}));
+    assert_eq!((v["frames"].as_u64(), v["in_sec"].as_f64(), v["out_sec"].as_f64()), (Some(1), Some(0.0625), Some(0.1875)));
+    run(&mut s, "timeline.insert_frame", json!({"count": 3}));
+    let mix = left(&export(&mut s, &dir, "a.wav", json!({})));
+    assert_eq!(&mix[..1000], &src[500..1500]);
+    assert!(mix[1000..].iter().all(|&x| x == 0.0), "nothing past the out point");
+    // Repeats play the part again, not the sound; a fade is shaped over what is heard.
+    run(&mut s, "sound.set", json!({"repeat": 2, "effect": "fade_out"}));
+    let mix = left(&export(&mut s, &dir, "b.wav", json!({})));
+    let g = |i: usize| audio::mix::lerp(1.0, 0.0, i as f64 / 2000.0);
+    assert_eq!((mix[0], mix[1000], mix[1999]), (src[500], src[500] * g(1000), src[1499] * g(1999)));
+    // `null` puts a point back at the sound's end or start; a point past the end is the end.
+    let v = run(&mut s, "sound.set", json!({"out_sec": null, "effect": "none", "repeat": 1}));
+    assert_eq!((v["in_sec"].as_f64(), v["out_sec"].as_f64()), (Some(0.0625), Some(0.3125)));
+    assert_eq!(&left(&export(&mut s, &dir, "c.wav", json!({})))[..2000], &src[500..]);
+    let v = run(&mut s, "sound.set", json!({"in_sec": null, "out_sec": 99}));
+    assert_eq!((v["in_sec"].as_f64(), v["out_sec"].as_f64()), (Some(0.0), Some(0.3125)));
+    assert_eq!(s.doc.timeline(0).layers[0].keyframes[0].sound.as_ref().unwrap().out_frames, None);
+    // Points that leave nothing, or are not times, are refused and change nothing.
+    run(&mut s, "sound.set", json!({"in_sec": 0.125}));
+    let before = s.doc.clone();
+    for bad in [json!({"out_sec": 0.125}), json!({"out_sec": 0.0625}), json!({"in_sec": 0.3125}), json!({"in_sec": -1}), json!({"in_sec": "soon"}), json!({"out_sec": f64::MAX})] {
+        assert!(s.execute("sound.set", &bad).is_err(), "{bad}");
+        assert_eq!(s.doc, before, "{bad}");
+    }
+    // A custom envelope stays on the audio it was drawn over when the in point moves: its
+    // times count from where the sound is first heard, so they move the other way.
+    run(&mut s, "sound.set", json!({"in_sec": null, "out_sec": null, "envelope": [[0.125, 1, 1], [0.25, 0, 0]]}));
+    let whole = left(&export(&mut s, &dir, "e.wav", json!({})));
+    let v = run(&mut s, "sound.set", json!({"in_sec": 0.0625}));
+    assert_eq!(v["envelope"], json!([{"at": 0.0625, "left": 1.0, "right": 1.0}, {"at": 0.1875, "left": 0.0, "right": 0.0}]));
+    assert_eq!(&left(&export(&mut s, &dir, "f.wav", json!({})))[..2000], &whole[500..2500]);
+    let v = run(&mut s, "sound.set", json!({"in_sec": 0}));
+    assert_eq!(v["envelope"][0]["at"], json!(0.125));
+    assert_eq!(left(&export(&mut s, &dir, "g.wav", json!({}))), whole);
+    run(&mut s, "sound.set", json!({"in_sec": 0.125, "effect": "none"}));
+    // Saved and opened again the points are there; another sound starts whole.
+    let back = format::from_json(&format::to_json(&s.doc).unwrap()).unwrap();
+    assert_eq!(back, s.doc);
+    let other = run(&mut s, "file.import_to_library", json!({"path": dir.join("beat.wav").display().to_string(), "name": "again"}))["sound"].as_u64().unwrap();
+    let v = run(&mut s, "sound.set", json!({"sound": other}));
+    assert_eq!((v["in_sec"].as_f64(), v["out_sec"].as_f64()), (Some(0.0), Some(0.3125)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A stream placed with `settings` over `span` frames, cut at each of `cuts` in turn: the
+/// soundtrack before and after every cut, which must be the same samples.
+fn split_keeps_the_soundtrack(tag: &str, settings: Value, span: u32, cuts: &[u32]) -> Session {
+    let dir = temp_dir(tag);
+    let (mut s, id) = session_with_sound(&dir);
+    let mut p = json!({"sound": id, "frame": 1, "sync": "stream"});
+    let faded = settings.get("effect").is_some() || settings.get("envelope").is_some();
+    if let (Value::Object(m), Value::Object(x)) = (&mut p, settings) {
+        m.extend(x);
+    }
+    run(&mut s, "sound.place", p);
+    run(&mut s, "timeline.insert_frame", json!({"frame": 1, "count": span - 1}));
+    let whole = left(&export(&mut s, &dir, "whole.wav", json!({})));
+    assert!(whole.iter().any(|&x| x != 0.0));
+    for (n, &cut) in cuts.iter().enumerate() {
+        let keys = s.doc.timeline(0).layers[0].keyframes.len();
+        let v = run(&mut s, "sound.split", json!({"frame": cut}));
+        assert_eq!(v["second"]["keyframe"].as_u64(), Some(u64::from(cut)));
+        assert_eq!(s.doc.timeline(0).layers[0].keyframes.len(), keys + 1, "one keyframe more");
+        let cut_mix = left(&export(&mut s, &dir, &format!("cut{n}.wav"), json!({})));
+        if faded {
+            // A fade's line is worked out again from the cut: the same to rounding.
+            let worst = cut_mix.iter().zip(&whole).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert!(cut_mix.len() == whole.len() && worst < 1e-6, "{tag}: cut {n} at frame {cut} is off by {worst}");
+        } else {
+            assert_eq!(cut_mix, whole, "{tag}: cut {n} at frame {cut}");
+        }
+    }
+    assert_eq!(s.frame_count(), span + 1, "no frames added");
+    let _ = std::fs::remove_dir_all(&dir);
+    s
+}
+
+fn sounds_of(s: &Session) -> Vec<anicraft_doc::FrameSound> {
+    s.doc.timeline(0).layers[0].keyframes.iter().filter_map(|k| k.sound.clone()).collect()
+}
+
+#[test]
+fn split_audio_cuts_a_stream_and_the_movie_sounds_the_same() {
+    // Played once (2500 samples, 3 frames at 8 fps): the cut becomes the halves' points.
+    let s = split_keeps_the_soundtrack("split-once", json!({}), 3, &[2]);
+    let f = sounds_of(&s);
+    assert_eq!((f[0].in_frames, f[0].out_frames, f[1].in_frames, f[1].out_frames), (0, Some(1000), 1000, None));
+    // Each half is a sound of its own now: the first no longer runs on when its span grows.
+    let mut grown = s;
+    run(&mut grown, "timeline.insert_frame", json!({"frame": 1, "count": 2}));
+    let dir = temp_dir("split-grown");
+    let mix = left(&export(&mut grown, &dir, "g.wav", json!({})));
+    assert!(mix[2000..4000].iter().all(|&x| x == 0.0), "silence where the first half's span grew");
+    assert_eq!(&mix[4000..5500], &source()[1000..]);
+    let _ = std::fs::remove_dir_all(&dir);
+    // Repeated three times over eight frames, cut inside the second play and again in the
+    // third: the plays after a cut still start at the sound's start.
+    let s = split_keeps_the_soundtrack("split-repeat", json!({"repeat": 3}), 8, &[4, 7]);
+    let f = sounds_of(&s);
+    assert_eq!((f[0].repeat, f[1].repeat, f[1].offset_frames, f[2].repeat, f[2].offset_frames), (3, 2, 500, 1, 1000));
+    assert!(f.iter().all(|f| f.in_frames == 0), "a repeating sound keeps its in point: {f:?}");
+    // On a loop, with points of its own (frames 500..1500), cut twice, the later cut first.
+    let s = split_keeps_the_soundtrack("split-loop", json!({"loop": true, "in_sec": 0.0625, "out_sec": 0.1875}), 9, &[6, 3]);
+    let f = sounds_of(&s);
+    assert!(f.iter().all(|f| f.looping && (f.in_frames, f.out_frames) == (500, Some(1500))), "{f:?}");
+    // An effect is divided between the halves, presets and points alike, and a split half
+    // splits again.
+    split_keeps_the_soundtrack("split-fade", json!({"effect": "fade_out", "repeat": 2}), 6, &[3, 2, 5]);
+    split_keeps_the_soundtrack("split-pan", json!({"effect": "left_channel"}), 3, &[2]);
+    let s = split_keeps_the_soundtrack("split-points", json!({"envelope": [[0.05, 1, 0], [0.2, 0.25, 1], [0.3, 0, 0]]}), 3, &[2, 3]);
+    assert!(sounds_of(&s).iter().all(|f| matches!(&f.effect, anicraft_doc::SoundEffect::Custom(p) if !p.is_empty() && p.len() <= 3)));
+}
+
+#[test]
+fn split_audio_says_why_it_can_t_and_undoes_in_one_step() {
+    let dir = temp_dir("split-refuse");
+    let (mut s, id) = session_with_sound(&dir);
+    assert!(s.execute("sound.split", &json!({"frame": 0})).is_err(), "an empty layer");
+    run(&mut s, "sound.place", json!({"sound": id, "frame": 0}));
+    run(&mut s, "timeline.insert_frame", json!({"count": 6}));
+    let err = |s: &mut Session, p: Value| s.execute("sound.split", &p).unwrap_err().to_string();
+    assert!(err(&mut s, json!({"frame": 2})).contains("Stream"), "an event sound plays on whatever its frames do");
+    run(&mut s, "sound.set", json!({"frame": 0, "sync": "stream"}));
+    assert!(err(&mut s, json!({"frame": 0})).contains("starts on this frame"));
+    assert!(err(&mut s, json!({"frame": 4})).contains("has ended"), "2500 samples are over by frame 4");
+    let before = s.doc.clone();
+    run(&mut s, "sound.split", json!({"frame": 1}));
+    assert_ne!(s.doc, before);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.doc, before);
+    // An envelope with every point it may hold still splits into envelopes that fit.
+    let pts: Vec<Value> = (0..16).map(|i| json!([0.01 * f64::from(i) + 0.13, 0.5, 1])).collect();
+    run(&mut s, "sound.set", json!({"frame": 0, "envelope": pts}));
+    run(&mut s, "sound.split", json!({"frame": 1}));
+    let f = sounds_of(&s);
+    assert!(f.iter().all(|f| matches!(&f.effect, anicraft_doc::SoundEffect::Custom(p) if (1..=16).contains(&p.len()))), "{f:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

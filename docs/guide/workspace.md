@@ -44,7 +44,7 @@ Some things open in windows of their own, which stay open while you work:
 ## Arranging panels and workspaces
 
 Every panel can go anywhere: Tools, Properties, Align, Colour, Swatches, Library, Movie
-Explorer, History, Layer Depth, Timeline, Motion Editor, Actions and Output.
+Explorer, History, Layer Depth, Frame Picker, Timeline, Motion Editor, Actions and Output.
 
 * **Move a panel** by dragging its tab. While you drag, a blue area shows where it will go:
   * onto another group's header, or onto a floating window: it joins that group or window as
@@ -138,8 +138,8 @@ Each panel opens and closes from the keyboard too, with Animate's keys: **Timeli
 **Ctrl+Alt+T**, **Tools** **Ctrl+F2**, **Properties** **Ctrl+F3**, **Library** **Ctrl+L**,
 **Actions** **F9**, **Output** **F2**, **Colour** **Ctrl+Shift+F9**, **Swatches** **Ctrl+F9**,
 **History** **Ctrl+F10** and **Movie Explorer** **Alt+F3**; the menu shows each key. **Align**
-has none (Animate's Ctrl+K is the command palette here): give it, **Layer Depth** or the
-**Motion Editor** one in the shortcut editor. **Hide Panels** (**F4**) closes every panel so
+has none (Animate's Ctrl+K is the command palette here): give it, **Layer Depth**, the
+**Frame Picker** or the **Motion Editor** one in the shortcut editor. **Hide Panels** (**F4**) closes every panel so
 the stage has the whole window, and the same key brings them back exactly where they were.
 
 With one menu open, moving the pointer over another menu's title opens that menu. Where a

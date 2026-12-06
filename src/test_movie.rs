@@ -136,6 +136,30 @@ pub struct TestMovie {
     /// Where the window of its own was last drawn (its outer top-left corner), when the system
     /// says.
     pub last_pos: Option<egui::Pos2>,
+    /// The input-method context: its generation, and the focused field and purpose it was made for.
+    ime: Ime,
+}
+
+/// The system input method's context for the focused field (egui's `IMEOutput`): a new
+/// generation each time a field takes the keyboard or changes purpose, the same one while it is
+/// edited.
+#[derive(Default)]
+struct Ime {
+    generation: u64,
+    field: Option<(anicraft_engine::doc::player::InstancePath, bool)>,
+}
+
+impl Ime {
+    /// The generation for `field` after a batch of input that held `moves` focus moves (presses
+    /// and Tabs). Two or more moves may have left a field and come back to it within the batch,
+    /// so that counts as taking the keyboard again.
+    fn generation(&mut self, field: Option<(anicraft_engine::doc::player::InstancePath, bool)>, moves: usize) -> u64 {
+        if field != self.field || (moves > 1 && field.is_some()) {
+            self.generation = self.generation.wrapping_add(1);
+            self.field = field;
+        }
+        self.generation
+    }
 }
 
 impl TestMovie {
@@ -180,7 +204,7 @@ pub fn open(app: &mut App) {
     let old = app.test_movie.as_ref();
     let hit_areas = old.is_some_and(|t| t.hit_areas);
     let (placement, last_pos) = (old.and_then(|t| t.placement), old.and_then(|t| t.last_pos));
-    let mut tm = TestMovie { doc, movie, paused: false, acc: 0.0, texture: None, shown: None, pointer: None, down: false, name, ms: 0.0, voices: Vec::new(), audio: false, skipped, focus: true, shift: false, hit_areas, placement, last_pos };
+    let mut tm = TestMovie { doc, movie, paused: false, acc: 0.0, texture: None, shown: None, pointer: None, down: false, name, ms: 0.0, voices: Vec::new(), audio: false, skipped, focus: true, shift: false, hit_areas, placement, last_pos, ime: Ime::default() };
     // Sound only when there is some, and never in screenshot runs or tests.
     if sound::has_sounds(&tm.doc) && app.shot.is_none() {
         tm.resume(&mut app.sound);
@@ -539,6 +563,7 @@ fn body(tm: &mut TestMovie, plugins: &anicraft_engine::plugins::Registry, out: &
         }
     }
     let mut runner = ScriptRunner::new(plugins);
+    let focus_moves = events.iter().filter(|e| matches!(e, Event::Down(_) | Event::KeyDown(9))).count();
     tm.movie.input(&tm.doc, &events, &mut runner);
     tm.feed(out);
     if inside && tm.movie.state.hover.is_some() {
@@ -554,7 +579,9 @@ fn body(tm: &mut TestMovie, plugins: &anicraft_engine::plugins::Registry, out: &
     {
         let password = focused_block(tm).and_then(|t| t.field.as_ref().map(|f| f.lines == anicraft_engine::doc::LineType::Password)).unwrap_or(false);
         let purpose = if password { egui::IMEPurpose::Password } else { egui::IMEPurpose::Normal };
-        ctx.output_mut(|o| o.ime = Some(egui::output::IMEOutput { purpose, rect: r, cursor_rect: egui::Rect::from_min_size(r.left_bottom(), egui::vec2(1.0, 1.0)), should_interrupt_composition: false }));
+        let generation = tm.ime.generation(tm.movie.state.focus.clone().map(|f| (f, password)), focus_moves);
+        let ime = egui::output::IMEOutput::new(surface_id(), generation, purpose, r, egui::Rect::from_min_size(r.left_bottom(), egui::vec2(1.0, 1.0)));
+        ctx.output_mut(|o| o.ime = Some(ime));
     }
     // ---- time: the document's frame rate, kept by the sound while it plays ----
     if !tm.paused {
@@ -747,6 +774,23 @@ pub fn demo_pointer(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The input method gets a new context each time a field takes the keyboard, also when focus
+    /// left a field and came back within one batch of input, and keeps it while the field is
+    /// edited.
+    #[test]
+    fn each_focus_on_a_field_is_a_new_input_method_context() {
+        let id = |n| vec![anicraft_engine::doc::ElementId(n)];
+        let (a, b) = (Some((id(1), false)), Some((id(2), false)));
+        let mut ime = Ime::default();
+        let first = ime.generation(a.clone(), 1);
+        assert_eq!(ime.generation(a.clone(), 0), first, "typing in the field changed its context");
+        let back = ime.generation(a.clone(), 2);
+        assert_ne!(back, first, "Tab, Tab back to the same field kept the old context");
+        let other = ime.generation(b, 1);
+        assert_ne!(other, back);
+        assert_ne!(ime.generation(Some((id(2), true)), 0), other, "a new purpose kept the old context");
+    }
     use serde_json::json;
 
     fn frame(ctx: &egui::Context, app: &mut App, events: Vec<egui::Event>) {

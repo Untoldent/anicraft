@@ -33,10 +33,10 @@ pub fn open(app: &mut App) {
     }
 }
 
-/// Ends an envelope that is no longer shown (another tool, another selection): bent raw shapes
+/// Ends an envelope (or a distortion, ADR 0142) that is no longer shown (another tool, another selection): bent raw shapes
 /// merge where they lie. Runs every frame, before the stage handles input.
 pub fn settle(app: &mut App) {
-    if app.envelope_open && app.drag == Drag::None && shown(app).is_none() {
+    if app.envelope_open && app.drag == Drag::None && shown(app).is_none() && crate::shape_distort::shown(app).is_none() {
         app.envelope_open = false;
         // Ended by a new selection: that stays. By another tool: what the merge selected.
         let keep = (app.tool == Tool::Transform).then(|| app.s.selection.clone());

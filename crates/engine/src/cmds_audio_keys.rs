@@ -202,6 +202,9 @@ pub struct Source {
     pub from: u32,
     pub to: u32,
     span: Span,
+    /// The part of the sound its keyframe plays (ADR 0140): first frame, length, and how far
+    /// into it the first play starts.
+    part: (u64, u64, u64),
 }
 
 impl Source {
@@ -253,7 +256,9 @@ pub fn source(s: &Session, p: &Value) -> Result<Source> {
     // The timeline's last frame, at least the sound keyframe's own.
     let last = tl.frame_count().max(k.end()).saturating_sub(1).min(MAX_FRAME);
     let rest = u64::from(last - keyframe.min(last) + 1);
-    let heard = fs.heard(sound.frames, frame_start(u64::from(k.duration), fps, rate), frame_start(rest, fps, rate));
+    let heard = fs.heard(fs.play(sound.frames, rate, rate), frame_start(u64::from(k.duration), fps, rate), frame_start(rest, fps, rate));
+    let (first, len) = fs.window(sound.frames);
+    let part = (first, len, fs.offset(sound.frames));
     // Movie frames it is heard on (the last one may be partly silent).
     let per = (f64::from(rate) / f64::from(if fps.is_finite() && fps > 0.0 { fps } else { 24.0 })).max(1e-9);
     let heard_frames = ((heard as f64 / per).ceil() as u64).clamp(1, rest) as u32;
@@ -273,11 +278,24 @@ pub fn source(s: &Session, p: &Value) -> Result<Source> {
     }
     // A loop has no end of its own: it sounds for as long as its span (or the movie) lets it.
     let span = Span { fps, offset: from - keyframe, frames: to - from + 1, heard: if fs.looping { u64::MAX } else { heard } };
-    Ok(Source { layer, keyframe, sound, from, to, span })
+    Ok(Source { layer, keyframe, sound, from, to, span, part })
 }
 
+/// The samples the keyframe plays: the whole sound, or the part between its in and out points
+/// (turned so that it starts where the first play does; repeats then read round it as they are
+/// heard).
 fn pcm(src: &Source) -> Result<Arc<anicraft_doc::audio::Pcm>> {
-    src.sound.decoded().map(|d| d.pcm.clone()).ok_or_else(|| EngineError::State(format!("'{}' can't be decoded", src.sound.name)))
+    let whole = src.sound.decoded().map(|d| d.pcm.clone()).ok_or_else(|| EngineError::State(format!("'{}' can't be decoded", src.sound.name)))?;
+    let (first, len, offset) = src.part;
+    if (first, len, offset) == (0, whole.frames() as u64, 0) {
+        return Ok(whole);
+    }
+    let ch = usize::from(whole.channels.max(1));
+    let at = |frame: u64| usize::try_from(frame).unwrap_or(usize::MAX).saturating_mul(ch);
+    let part = whole.samples.get(at(first)..at(first.saturating_add(len))).unwrap_or_default();
+    let (head, tail) = part.split_at_checked(at(offset)).unwrap_or((part, &[]));
+    let samples: Vec<f32> = tail.iter().chain(head).copied().collect();
+    anicraft_doc::audio::Pcm::new(whole.rate, whole.channels, samples).map(Arc::new).map_err(|_| EngineError::State("the sound's in and out points leave nothing to analyse".into()))
 }
 
 /// How the loudness becomes a value.

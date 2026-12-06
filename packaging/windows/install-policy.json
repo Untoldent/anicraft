@@ -38,6 +38,12 @@
     ],
     [
       "-1",
+      "Software\\Classes\\.lottie\\OpenWithProgids",
+      "Anicraft.Import",
+      ""
+    ],
+    [
+      "-1",
       "Software\\Classes\\Applications\\anicraft.exe",
       "FriendlyAppName",
       "AniCraft"
@@ -64,6 +70,12 @@
       "-1",
       "Software\\Classes\\Applications\\anicraft.exe\\SupportedTypes",
       ".xfl",
+      ""
+    ],
+    [
+      "-1",
+      "Software\\Classes\\Applications\\anicraft.exe\\SupportedTypes",
+      ".lottie",
       ""
     ],
     [

@@ -17,14 +17,28 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// An open control port.
+/// The window's remote control: the `--control` port, or agents while the ArtCraft Launcher's
+/// switch names AniCraft (`crate::agents`).
 pub struct Remote {
-    server: control::Server,
+    port: Option<Port>,
+    agents: Option<crate::agents::Agents>,
     /// Calls in arrival order; the first one that edits holds the rest back during a drag.
     waiting: VecDeque<control::Request>,
+}
+
+/// An open control port.
+struct Port {
+    server: control::Server,
     token: String,
     /// `control.json`, when it could be written.
     file: Option<PathBuf>,
+}
+
+/// Agents may edit this window while the launcher's switch names AniCraft; the link keeps its
+/// token and connection file in the settings folder.
+pub fn start_agents(app: &mut App, ctx: &egui::Context) {
+    let agents = crate::agents::Agents::start(platform::config_dir(), ctx);
+    app.remote = Some(Remote { port: None, agents: Some(agents), waiting: VecDeque::new() });
 }
 
 /// Opens the control port; failures go to the status bar (the window still opens).
@@ -60,12 +74,17 @@ fn start_at(app: &mut App, ctx: &egui::Context, port: u16, file: Option<PathBuf>
         app.status_err(tr!("Remote control is on, but its token could not be saved ({reason}); set ANICRAFT_CONTROL_TOKEN for the assistant.", reason = e));
     }
     let file = if matches!(written, Some(Ok(()))) { file } else { None };
-    app.remote = Some(Remote { server, waiting: VecDeque::new(), token, file });
+    app.remote = Some(Remote { port: Some(Port { server, token, file }), agents: None, waiting: VecDeque::new() });
 }
 
 /// The port, while remote control is on (the status bar shows it).
 pub fn port(app: &App) -> Option<u16> {
-    app.remote.as_ref().map(|r| r.server.port)
+    app.remote.as_ref().and_then(|r| r.port.as_ref()).map(|p| p.server.port)
+}
+
+/// Where the agents link stands, while the window follows the launcher's switch.
+pub fn agents_status(app: &App) -> Option<&craft_automation::agents::AgentLinkStatus> {
+    app.remote.as_ref().and_then(|r| r.agents.as_ref()).map(crate::agents::Agents::status)
 }
 
 /// Whether the person is in the middle of an edit a remote one must not join.
@@ -76,8 +95,26 @@ fn person_is_dragging(app: &App, ctx: &egui::Context) -> bool {
 /// Runs the waiting calls: at the start of a frame, so their edits draw in this one.
 pub fn poll(app: &mut App, ctx: &egui::Context) {
     let Some(r) = app.remote.as_mut() else { return };
-    while let Some(req) = r.server.try_recv() {
-        r.waiting.push_back(req);
+    if let Some(port) = &r.port {
+        while let Some(req) = port.server.try_recv() {
+            r.waiting.push_back(req);
+        }
+    }
+    if let Some(agents) = r.agents.as_mut() {
+        agents.sync(ctx);
+        if !agents.accepting() && r.waiting.iter().any(control::Request::is_agent) {
+            // Agents were let out while their calls waited (a drag held an edit back): refuse
+            // them unrun. The control port's calls stay queued.
+            let (agent, port): (VecDeque<_>, VecDeque<_>) = r.waiting.drain(..).partition(control::Request::is_agent);
+            r.waiting = port;
+            for req in agent {
+                // i18n-exempt: the protocol's English, read by the agent
+                req.refuse("AI agents were turned off in the ArtCraft Launcher before this call ran, so it was not run.");
+            }
+        }
+        while let Some(req) = agents.next_call() {
+            r.waiting.push_back(req);
+        }
     }
     loop {
         let dragging = person_is_dragging(app, ctx);
@@ -105,8 +142,11 @@ pub fn finish(app: &mut App) {
         // i18n-exempt: the protocol's English, read by the assistant (as MCP)
         req.refuse("AniCraft is closing");
     }
-    if let Some(path) = &r.file {
-        let ours = std::fs::read_to_string(path).ok().and_then(|t| control::ControlFile::parse(&t).ok()).is_some_and(|c| c.token == r.token);
+    // Dropping the agents link stops its server and removes its connection file.
+    r.agents = None;
+    let Some(port) = r.port else { return };
+    if let Some(path) = &port.file {
+        let ours = std::fs::read_to_string(path).ok().and_then(|t| control::ControlFile::parse(&t).ok()).is_some_and(|c| c.token == port.token);
         if ours {
             let _ = std::fs::remove_file(path);
         }
@@ -207,5 +247,183 @@ mod tests {
     fn the_bridge_looks_for_the_token_in_the_settings_folder() {
         assert_eq!(anicraft_cli::control::settings_dir(), platform::config_dir());
         assert_eq!(anicraft_cli::control::control_file(), platform::config_dir().map(|d| d.join("control.json")));
+    }
+
+    // ----- agents in the open window (the ArtCraft Launcher's switch) -----
+
+    use craft_automation::agents::{AgentSwitch, LinkProblem};
+    use craft_control::agents::{AgentSettings, CONNECTION_FILE, Consent, TOKEN_FILE};
+    use serde_json::{Value, json};
+    use std::path::Path;
+
+    /// A fresh, empty folder for one test.
+    fn folder(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("anicraft-agents-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A window following `switch`, with its settings folder and agent folder in `dir`.
+    fn window(ctx: &egui::Context, dir: &Path, switch: AgentSwitch) -> crate::app::App {
+        let mut app = crate::app::App::with_context(ctx, anicraft_engine::Session::default(), Some(PathBuf::from("unused.png")));
+        let agents = crate::agents::Agents::new(Some(dir.to_path_buf()), switch, AgentSettings::default()).with_default_folder(Some(dir.join("Agents")));
+        app.remote = Some(super::Remote { port: None, agents: Some(agents), waiting: std::collections::VecDeque::new() });
+        app
+    }
+
+    /// A window with the switch on, listening. On Windows the link makes its token file with
+    /// PowerShell, given 10 s; a busy test machine can miss that, and the link then stays off
+    /// until its settings change, so a fresh window tries again, up to three times.
+    fn listening(ctx: &egui::Context, dir: &Path) -> crate::app::App {
+        let mut tries = 0;
+        loop {
+            let mut app = window(ctx, dir, AgentSwitch::fixed(true, true));
+            super::poll(&mut app, ctx);
+            tries += 1;
+            let token_failed = super::agents_status(&app).is_some_and(|s| s.port.is_none() && matches!(s.problem, Some(LinkProblem::TokenFile(_))));
+            if !token_failed || tries == 3 {
+                return app;
+            }
+            super::finish(&mut app);
+        }
+    }
+
+    /// The CLI's live client for the window with its settings in `dir`; `allowed` is the
+    /// launcher's switch as the CLI reads it.
+    fn live(dir: &Path, allowed: bool, roots: Option<&Path>) -> anicraft_cli::agents::LiveBackend {
+        let consent = move |_: &Path| Consent::new(allowed, AgentSettings::default());
+        let read = roots.map(|r| vec![r.to_path_buf()]).unwrap_or_default();
+        let when_closed = Some(craft_control::agents::WhenAppClosed::Error);
+        let mut cfg = anicraft_cli::agents::config(dir.to_path_buf(), consent, when_closed, read, roots.map(Path::to_path_buf));
+        cfg.default_folder = Some(dir.join("Agents"));
+        anicraft_cli::agents::LiveBackend::new(cfg)
+    }
+
+    /// Runs `client` on its own thread while the window draws frames, and returns its result.
+    fn while_drawing<T: Send + 'static>(app: &mut crate::app::App, ctx: &egui::Context, client: impl FnOnce() -> T + Send + 'static) -> T {
+        let client = std::thread::spawn(client);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !client.is_finished() && std::time::Instant::now() < deadline {
+            super::poll(app, ctx);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        client.join().unwrap()
+    }
+
+    fn said(result: &Value) -> String {
+        result["content"][0]["text"].as_str().unwrap_or_default().to_string()
+    }
+
+    /// The switch decides: off, the window doesn't listen and publishes nothing, so the CLI works
+    /// headless and its edits never reach the window; on, it listens and publishes the connection
+    /// file; closing it removes the file.
+    #[test]
+    fn the_window_serves_agents_only_while_the_launcher_switch_names_it() {
+        use anicraft_cli::mcp::Backend;
+        let ctx = egui::Context::default();
+        let dir = folder("switch");
+        let mut off = window(&ctx, &dir, AgentSwitch::fixed(true, false));
+        super::poll(&mut off, &ctx);
+        assert!(super::agents_status(&off).is_some_and(|s| s.port.is_none()), "listening with the switch off");
+        assert!(!dir.join(CONNECTION_FILE).exists(), "published with the switch off");
+        let before = off.s.revision;
+        let roots = dir.join("roots");
+        std::fs::create_dir_all(&roots).unwrap();
+        let (cli_dir, cli_roots) = (dir.clone(), roots.clone());
+        let edit = while_drawing(&mut off, &ctx, move || {
+            let args = json!({"command": "draw.rect", "params": {"x": 1, "y": 1, "w": 9, "h": 9}});
+            live(&cli_dir, false, Some(&cli_roots)).call("anicraft_run", &args)
+        });
+        assert_eq!(edit.as_ref().map(|r| r["isError"].clone()), Ok(json!(false)), "{edit:?}");
+        assert_eq!(off.s.revision, before, "an agent's edit reached the window with the switch off");
+        super::finish(&mut off);
+
+        let mut on = listening(&ctx, &dir);
+        assert!(super::agents_status(&on).is_some_and(|s| s.port.is_some()), "{:?}", super::agents_status(&on));
+        assert!(dir.join(CONNECTION_FILE).exists(), "the CLI finds the window through the connection file");
+        super::finish(&mut on);
+        assert!(!dir.join(CONNECTION_FILE).exists(), "a closed window leaves no connection file");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Switch on: the CLI's calls land in the window and undo like the person's own, only inside
+    /// the agent folder, and `agent_folders` names it. A client without the window's token is
+    /// refused before anything runs.
+    #[test]
+    fn an_agent_edits_the_window_with_its_token_only_and_inside_its_folders() {
+        use anicraft_cli::mcp::Backend;
+        let ctx = egui::Context::default();
+        let dir = folder("token");
+        let (inside, outside) = (dir.join("Agents"), dir.join("elsewhere"));
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let mut app = listening(&ctx, &dir);
+        let connection = craft_control::agents::read_connection(&dir).unwrap().expect("the window publishes where agents connect");
+        assert!(std::fs::read_to_string(dir.join(TOKEN_FILE)).is_ok_and(|t| !t.trim().is_empty()));
+        let before = app.s.revision;
+
+        let (cli_dir, save_in, save_out) = (dir.clone(), inside.join("a.anicraft"), outside.join("a.anicraft"));
+        let (calls, stranger) = while_drawing(&mut app, &ctx, move || {
+            let addr: std::net::SocketAddr = format!("127.0.0.1:{}", connection.port).parse().unwrap();
+            let stranger = craft_automation::client::ControlClient::connect_challenged(addr, &"0".repeat(64)).is_err();
+            let mut cli = live(&cli_dir, true, None);
+            let mut run = |name: &str, args: Value| cli.call(name, &args).unwrap_or_else(|e| json!({"protocol error": e}));
+            let save = |path: &PathBuf| json!({"command": "file.save_as", "params": {"path": path, "confirm": true}});
+            let calls = [
+                run("anicraft_run", json!({"command": "draw.rect", "params": {"x": 10, "y": 10, "w": 40, "h": 30}})),
+                run("anicraft_run", save(&save_out)),
+                run("anicraft_run", save(&save_in)),
+                run("agent_folders", json!({})),
+            ];
+            (calls, stranger)
+        });
+        let [edit, outside_save, inside_save, folders] = calls;
+        assert!(stranger, "a client without the window's token signed in");
+        assert_eq!(edit["isError"], false, "{edit}");
+        assert!(app.s.revision > before && app.s.history().undo_len() >= 1, "the edit is in the window's document and undoes");
+        assert_eq!(outside_save["isError"], true, "saved outside the agent folder: {outside_save}");
+        assert!(said(&outside_save).contains("automation write root"), "{outside_save}");
+        assert!(!outside.join("a.anicraft").exists(), "a file landed outside the agent folder");
+        assert_eq!(inside_save["isError"], false, "{inside_save}");
+        assert!(inside.join("a.anicraft").exists());
+        let answer: Value = serde_json::from_str(&said(&folders)).unwrap_or_default();
+        assert!(answer["write_folder"].as_str().is_some_and(|f| Path::new(f).ends_with("Agents")), "{folders}");
+        // The person's own work in the window is not limited.
+        assert!(app.s.execute("file.save_as", &json!({"path": outside.join("mine.anicraft"), "confirm": true})).is_ok());
+        super::finish(&mut app);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An agent's edit still queued (a drag held it back) when the switch turns agents off is
+    /// refused unrun; a control port's call queued with it still runs.
+    #[test]
+    fn queued_agent_calls_do_not_run_once_the_switch_turns_off() {
+        use anicraft_cli::control::{Reply, Request};
+        let ctx = egui::Context::default();
+        let dir = folder("queued");
+        let mut app = window(&ctx, &dir, AgentSwitch::fixed(true, false));
+        let call = |agent: bool| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let reply: Reply = Box::new(move |result| {
+                let _ = tx.send(result);
+            });
+            let args = json!({"command": "draw.rect", "params": {"x": 1, "y": 1, "w": 9, "h": 9}});
+            let roots = std::sync::Arc::new(anicraft_engine::access::Roots::none());
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            let req = Request::new("anicraft_run".into(), args, roots, deadline, reply);
+            (if agent { req.from_agent() } else { req }, rx)
+        };
+        let ((agent, agent_answer), (port, port_answer)) = (call(true), call(false));
+        let r = app.remote.as_mut().unwrap();
+        r.waiting.push_back(agent);
+        r.waiting.push_back(port);
+        super::poll(&mut app, &ctx);
+        let refused = agent_answer.try_recv();
+        assert!(refused.as_ref().is_ok_and(|r| r.as_ref().is_err_and(|e| e.contains("turned off"))), "{refused:?}");
+        assert!(port_answer.try_recv().is_ok_and(|r| r.is_ok()), "the control port's call was dropped");
+        assert_eq!(app.s.history().undo_len(), 1, "only the control port's edit ran");
+        super::finish(&mut app);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

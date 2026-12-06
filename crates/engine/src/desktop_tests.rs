@@ -35,7 +35,7 @@ fn the_entry_starts_the_appimage_and_keeps_the_packaged_fields() {
         assert_eq!(value(&entry, key), value(packaged, key), "{key}");
     }
     assert_eq!(value(&entry, "Icon"), Some(APP_ID));
-    assert_eq!(value(&entry, "MimeType"), Some("application/x-anicraft;application/x-fla;application/x-xfl;"));
+    assert_eq!(value(&entry, "MimeType"), Some("application/x-anicraft;application/x-fla;application/x-xfl;application/zip+dotlottie;"));
     assert_eq!(entry.matches("Exec=").count(), 2, "one Exec and one TryExec");
 }
 
@@ -65,7 +65,7 @@ fn install_writes_the_entry_mime_types_and_icons_and_is_idempotent() {
     let entry = std::fs::read_to_string(data.join("applications").join(format!("{APP_ID}.desktop"))).unwrap();
     assert_eq!(entry_appimage(&entry).as_deref(), Some(appimage.as_path()));
     let mime = std::fs::read_to_string(data.join("mime/packages").join(format!("{APP_ID}.xml"))).unwrap();
-    for ty in ["application/x-anicraft", "application/x-fla", "application/x-xfl"] {
+    for ty in ["application/x-anicraft", "application/x-fla", "application/x-xfl", "application/zip+dotlottie"] {
         assert!(mime.contains(&format!("<mime-type type=\"{ty}\">")), "{ty}");
     }
     for size in ["16x16", "48x48", "256x256"] {

@@ -517,14 +517,14 @@ impl<'a> Builder<'a> {
             // a part. It is closed straight across, which can cover more than the fill did.
             self.report.skip_many("fills with a gap in their outline (closed straight across)", gaps);
             if !path.is_empty() {
-                out.push(self.element(ElementKind::Shape(Shape { path: Arc::new(path), fill: Some(p), stroke: None, fill_rule: FillRule::EvenOdd, merge, warp: None }), m, ColorEffect::default()));
+                out.push(self.element(ElementKind::Shape(Shape { path: Arc::new(path), fill: Some(p), stroke: None, fill_rule: FillRule::EvenOdd, merge, warp: None, primitive: None }), m, ColorEffect::default()));
             }
         }
         for (index, s) in strokes {
             let (Some(s), true) = (s, index > 0) else { continue };
             let path = edges::stroke_path(&edges, index);
             if !path.is_empty() {
-                out.push(self.element(ElementKind::Shape(Shape { path: Arc::new(path), fill: None, stroke: Some(s), fill_rule: FillRule::NonZero, merge, warp: None }), m, ColorEffect::default()));
+                out.push(self.element(ElementKind::Shape(Shape { path: Arc::new(path), fill: None, stroke: Some(s), fill_rule: FillRule::NonZero, merge, warp: None, primitive: None }), m, ColorEffect::default()));
             }
         }
     }
@@ -547,7 +547,7 @@ impl<'a> Builder<'a> {
         if fill.is_some() || stroke.is_some() {
             let native = primitive.matrix();
             let m = parent.mul(&Affine { m: [native.a, native.b, native.c, native.d, native.tx, native.ty] });
-            out.push(self.element(ElementKind::Shape(Shape { path: Arc::new(path), fill, stroke, fill_rule: FillRule::NonZero, merge: false, warp: None }), m, ColorEffect::default()));
+            out.push(self.element(ElementKind::Shape(Shape { path: Arc::new(path), fill, stroke, fill_rule: FillRule::NonZero, merge: false, warp: None, primitive: None }), m, ColorEffect::default()));
         }
     }
 
@@ -558,7 +558,7 @@ impl<'a> Builder<'a> {
             self.report.skip("instances of missing bitmaps");
             return;
         };
-        let shape = Shape { path: Arc::new(Path::rect(0.0, 0.0, w, h)), fill: Some(Paint::Bitmap { bitmap, repeat: false, matrix: Affine::IDENTITY }), stroke: None, fill_rule: FillRule::NonZero, merge: false, warp: None };
+        let shape = Shape { path: Arc::new(Path::rect(0.0, 0.0, w, h)), fill: Some(Paint::Bitmap { bitmap, repeat: false, matrix: Affine::IDENTITY }), stroke: None, fill_rule: FillRule::NonZero, merge: false, warp: None, primitive: None };
         out.push(self.element(ElementKind::Shape(shape), parent.mul(&matrix(el)), ColorEffect::default()));
     }
 
@@ -575,7 +575,7 @@ impl<'a> Builder<'a> {
         let size = |k: &str, natural: f32| el.f32(k).map(|t| t / TWIPS).filter(|v| v.is_finite() && *v > 0.0 && *v <= 100_000.0).unwrap_or(natural);
         let (fw, fh) = (size("frameRight", w), size("frameBottom", h));
         let fit = Affine::scale(fw / w, fh / h);
-        let shape = Shape { path: Arc::new(Path::rect(0.0, 0.0, w, h)), fill: Some(Paint::Bitmap { bitmap, repeat: false, matrix: Affine::IDENTITY }), stroke: None, fill_rule: FillRule::NonZero, merge: false, warp: None };
+        let shape = Shape { path: Arc::new(Path::rect(0.0, 0.0, w, h)), fill: Some(Paint::Bitmap { bitmap, repeat: false, matrix: Affine::IDENTITY }), stroke: None, fill_rule: FillRule::NonZero, merge: false, warp: None, primitive: None };
         out.push(self.element(ElementKind::Shape(shape), parent.mul(&matrix(el)).mul(&fit), ColorEffect::default()));
     }
 
@@ -915,7 +915,7 @@ impl<'a> Builder<'a> {
     fn easing(&mut self, f: &X) -> (Easing, Vec<(EaseGroup, Easing)>) {
         let native_tween = craft_xfl::tween::FrameTween::new(f);
         let acc = native_tween.acceleration().unwrap_or(0.0).clamp(-100.0, 100.0);
-        let classic = if acc == 0.0 { Easing::Linear } else { Easing::Classic(acc) };
+        let classic = Easing::from_flash_acceleration(acc);
         if native_tween.has_custom_ease() != Some(true) {
             return (classic, Vec::new());
         }
@@ -1322,7 +1322,9 @@ impl<'a> Builder<'a> {
 
     /// The sound on a frame (`soundName`, the library item), with its sync (`soundSync`: event,
     /// start, stop or stream), repeats (`soundLoopMode` loop or repeat, `soundLoop` times) and
-    /// effect (`soundEffect`, and the volume points of a custom one in `SoundEnvelope`).
+    /// effect (`soundEffect`, and the volume points of a custom one in `SoundEnvelope`), and
+    /// its in and out points (`inPoint44`, `outPoint44`: where each play starts and ends, in
+    /// samples at 44.1 kHz whatever the sound's own rate, as `mark44` counts; ADR 0140).
     /// Buttons' frames included: they play as the pointer changes the button's state.
     fn frame_sound(&mut self, f: &X) -> Option<FrameSound> {
         let native = craft_xfl::sound::FrameSound::new(f);
@@ -1342,7 +1344,14 @@ impl<'a> Builder<'a> {
         fs.repeat = native.repeat().unwrap_or(1).clamp(1, anicraft_doc::sound::MAX_REPEAT);
         fs.effect = self.sound_effect(&native);
         if native.has_in_point() || native.has_out_point() {
-            self.report.skip("sound in and out points (played whole)");
+            // A point that isn't a number, or points with nothing between them, are reported
+            // and the sound plays whole.
+            let point = |name: &str| f.attr(name).map(|v| v.trim().parse::<f64>().unwrap_or(f64::NAN));
+            let (a, b) = (point("inPoint44").unwrap_or(0.0), point("outPoint44"));
+            let set = self.doc.sound(id).map(|s| (s.rate, s.frames)).is_some_and(|(rate, total)| fs.set_points_44k(a, b, rate, total));
+            if !set {
+                self.report.skip("sound in and out points that leave nothing to play (played whole)");
+            }
         }
         Some(fs)
     }

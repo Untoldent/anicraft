@@ -20,4 +20,10 @@
     <generic-icon name="x-office-document"/>
     <glob pattern="*.xfl"/>
   </mime-type>
+  <mime-type type="application/zip+dotlottie">
+    <comment>dotLottie animation</comment>
+    <sub-class-of type="application/zip"/>
+    <generic-icon name="video-x-generic"/>
+    <glob pattern="*.lottie"/>
+  </mime-type>
 </mime-info>

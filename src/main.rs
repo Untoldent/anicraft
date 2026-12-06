@@ -65,6 +65,7 @@ mod keymap;
 mod launch_profile;
 mod library;
 mod menus;
+mod new_symbol;
 #[cfg(not(target_arch = "wasm32"))]
 mod updates;
 mod mixed;
@@ -95,16 +96,22 @@ mod profile_root;
 mod recent;
 #[cfg(not(target_arch = "wasm32"))]
 mod remote;
+#[cfg(not(target_arch = "wasm32"))]
+mod agents;
 mod rich_edit;
 mod rulers;
 mod scale_grid;
 mod shape_envelope;
+mod shape_distort;
+mod primitives;
+mod lasso;
 mod shape_dialogs;
 mod sound;
 mod shape_hints;
 mod stage;
 mod stage_a11y;
 mod swatches_panel;
+mod frame_picker;
 mod tabs;
 mod start;
 mod startup;
@@ -237,6 +244,9 @@ fn run(attempt: startup::Attempt, files: &[PathBuf], options: WindowOptions, reo
     i18n::force(options.look.lang.as_deref());
     let (session, report) = open_session(files.first().map(PathBuf::as_path));
     let files = files.to_vec();
+    // Agents in the open window are a stable service, like the control port: a screenshot run and
+    // Nightly don't accept them.
+    let agents_allowed_here = options.shot.is_none() && platform::stable_services_allowed();
     eframe::run_native(
         platform::name(),
         native,
@@ -288,6 +298,10 @@ fn run(attempt: startup::Attempt, files: &[PathBuf], options: WindowOptions, reo
             // `--control`: an assistant can edit this window live (ADR 0104).
             if let Some(port) = options.control {
                 remote::start(&mut a, &cc.egui_ctx, port);
+            } else if agents_allowed_here {
+                // Otherwise agents reach the window while the ArtCraft Launcher's switch names
+                // AniCraft (src/agents.rs); `--control` manages the connection itself, as before.
+                remote::start_agents(&mut a, &cc.egui_ctx);
             }
             let view = if reopening { options.reopen_view(!a.recovery.found.is_empty()) } else { options.open.as_deref() };
             a.open_panel(view);
@@ -393,8 +407,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "--help" | "-h" => out.print = Some(Print::Help),
             "--check-theme" => out.print = Some(Print::CheckTheme(PathBuf::from(args.next().ok_or("--check-theme needs a theme file")?))), // i18n-exempt: a console message
             // End of the options: everything after it is a file, even a name that reads like one
-            // of the flags above. A Nightly start arrives that way from the Launcher
-            // (`launch_profile::parse`), so its documents are never taken for flags.
+            // of the flags above.
             "--" => {
                 out.files.extend(args.by_ref().map(PathBuf::from));
             }
@@ -409,7 +422,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
 /// `--help` (the console's text, in English).
 #[cfg(not(target_arch = "wasm32"))]
 // i18n-exempt: the --help console text
-const HELP: &str = "anicraft [file.anicraft|file.fla|file.xfl] [--version] [--screenshot out.png [--shot-width <px>]] [--renderer gl|wgpu|vulkan|dx12|metal] [--theme dark|light|high-contrast|<file>.json] [--check-theme <file>.json] [--scale <percent>] [--lang <code>|auto|pseudo] [--control <port>] [--open palette|shortcuts|helpbone|lastscene|start|drop|droplibrary|select|selectzoom|about|files|confirm|transform|shapecommands|expandfill|softenfill|tracebitmap|docsettings|origins|pivot|layeropacity|points|merge|rawparts|rawedit|rawsub|rawpoints|rawsnap|rulers|editguides|editgrid|symboledit|groups|combine|nineslice|nineslicedit|brush|brushing|polystar|paintinside|drawingedit|shapeenvelope|brushlibrary|brushcurve|paintbrush|eraser|erasing|erasemerge|tiltbrush|eyedropper|pen|frames|span|bucket|tlzoom|tlwide|motion|motionspan|motionpath|motionpoints|motionedit|motionpins|motionpinsspan|hints|hintsend|camera|cameraview|bones|springbones|shapebones|shapeweights|mixedbones|layerdepth|layerdepthview|filters|strokes|prefs|licenses|zoom|recovery|plugins|actions|script|scriptproblems|testmovie|testmovieinside|testscript|textfields|testtext|htmltext|embedfield|richtext|softmask|pathtext|pathedit|button|testhits|exporthtml|publish|publishreport|publishanim|sound|envelope|ease|easepreset|plugineases|pluginexport|pluginexportwindow|library|librarymenu|libraryfolders|colour|layerprops|frameview|layercolour|timelinepolish|layerselect|dock|dockicons|floattabs|docknarrow|workspaces|animator|designer|gradient|gradientbucket|swatches|swatchpanel|video|videoimport|datachart|datatable]\n\
+const HELP: &str = "anicraft [file.anicraft|file.fla|file.xfl] [--version] [--screenshot out.png [--shot-width <px>]] [--renderer gl|wgpu|vulkan|dx12|metal] [--theme dark|light|high-contrast|<file>.json] [--check-theme <file>.json] [--scale <percent>] [--lang <code>|auto|pseudo] [--control <port>] [--open palette|shortcuts|helpbone|lastscene|start|drop|droplibrary|select|selectzoom|about|files|confirm|transform|shapecommands|expandfill|softenfill|tracebitmap|docsettings|origins|pivot|layeropacity|points|merge|rawparts|rawedit|rawsub|rawpoints|rawsnap|rulers|editguides|editgrid|symboledit|groups|combine|nineslice|nineslicedit|brush|brushing|polystar|paintinside|drawingedit|shapeenvelope|distort|primitives|primitivetool|magicwand|polygonlasso|advancedsmooth|brushlibrary|brushcurve|paintbrush|eraser|erasing|erasemerge|tiltbrush|eyedropper|pen|frames|span|bucket|tlzoom|tlwide|motion|motionspan|motionpath|motionpoints|motionedit|motionpins|motionpinsspan|hints|hintsend|camera|cameraview|bones|springbones|shapebones|shapeweights|mixedbones|layerdepth|layerdepthview|filters|strokes|prefs|licenses|zoom|recovery|plugins|actions|script|scriptproblems|testmovie|testmovieinside|testscript|textfields|testtext|htmltext|embedfield|richtext|softmask|pathtext|pathedit|button|testhits|exporthtml|publish|publishreport|publishanim|sound|envelope|soundtrim|ease|easepreset|plugineases|pluginexport|pluginexportwindow|library|librarymenu|libraryfolders|colour|layerprops|frameview|layercolour|timelinepolish|layerselect|dock|dockicons|floattabs|docknarrow|workspaces|animator|designer|gradient|gradientbucket|swatches|swatchpanel|video|videoimport|datachart|datatable|framepicker|layereffects|layerpropsmany]\n\
      --renderer   the window's graphics (also ANICRAFT_RENDERER); default automatic, falling back to OpenGL\n\
      --theme      a built-in look, or a theme file of your own, for this run only\n\
      --check-theme  says whether a theme file would be used (exit 0) or why it is refused (exit 1)\n\
@@ -475,37 +488,31 @@ fn report_launch_profile_error(error: &str) {
 /// has been answered (the only answer that comes before the profile is validated).
 #[cfg(not(target_arch = "wasm32"))]
 fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
-    let argv: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    // Plain `--version`, or the Launcher's `--launch-profile nightly-v1 --profile-root <dir>
-    // --version`: answered before root validation, process identity, IPC or any window.
-    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && (build_flavor::version_query(&argv) || launch_profile::version_query(&argv))
+    let argv: Vec<_> = std::env::args_os().skip(1).collect();
+    // Standalone version probes must work even without a resolvable profile directory.
+    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1
+        && argv.len() == 1
+        && argv.first().is_some_and(|arg| arg == "--version" || arg == "-V")
     {
         let _ = writeln!(std::io::stdout(), "AniCraft {}", version_line()); // i18n-exempt: console text
         return None;
     }
-    // Only a nightly build reads the wrapper's root, so a stable copy never sees the variable.
-    let wrapper_root = if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 { std::env::var_os(launch_profile::ROOT_ENV) } else { None };
-    let early = launch_profile::parse_startup(argv, wrapper_root)
-        .and_then(|launch| {
-            build_flavor::require_profile(build_flavor::COMPILED, &launch.profile)?;
-            initialize_nightly_process_identity().map_err(|error| error.to_string())?;
-            Ok(launch)
-        })
-        .and_then(|launch| {
-            launch_profile::prepare(launch, |root| {
-                launch_profile::validate_root(root, |key| std::env::var_os(key), std::env::current_exe().ok().as_deref())
-            })
-        })
-        .unwrap_or_else(|error| {
-            report_launch_profile_error(&error);
-            std::process::exit(2)
-        });
+    let early = launch_profile::prepare_launch(build_flavor::COMPILED, argv).unwrap_or_else(|error| {
+        report_launch_profile_error(&error.to_string());
+        std::process::exit(2)
+    });
+    // Plain `--version` / `-V`, or the Launcher's `--launch-profile nightly-v1 --profile-root
+    // <dir> -- --version`: answered before root validation, process identity, IPC or any window.
+    if early.is_version_query() {
+        let _ = writeln!(std::io::stdout(), "AniCraft {}", version_line()); // i18n-exempt: console text
+        return None;
+    }
     let identity = if early.profile.is_nightly() { platform::LaunchIdentity::NightlyV1 } else { platform::LaunchIdentity::Stable };
-    if let Err(error) = launch_profile::install(early.profile).and_then(|()| platform::select_identity(identity)) {
+    if let Err(error) = initialize_nightly_process_identity().map_err(|error| error.to_string()).and_then(|()| platform::select_identity(identity)) {
         report_launch_profile_error(&error);
         std::process::exit(2);
     }
-    Some(early.args)
+    Some(early.passthrough_args)
 }
 
 /// `--control <port>` or `ANICRAFT_CONTROL_PORT`; a bad port stops the start, before a window.

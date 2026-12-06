@@ -5,6 +5,8 @@
 //! usage error), results on stdout, `error: <message>` on stderr.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod agents;
 mod args;
 mod bench_stroke;
 #[cfg(not(target_arch = "wasm32"))]
@@ -503,9 +505,24 @@ fn serve_command(a: &ServeArgs, out: &mut &mut dyn Write, err: &mut dyn Write) -
 }
 
 fn mcp_command(a: &McpArgs, out: &mut &mut dyn Write, err: &mut dyn Write) -> Result<(), CliError> {
-    // An agent's entry point refuses to start without both roots (AGENTS.md rule 18; clap
-    // requires them), before any file is opened or any connection made.
-    let roots = automation_roots(&a.read_root, &a.write_root)?;
+    // An agent's entry point refuses to start without both roots (AGENTS.md rule 18; `parse`
+    // requires them unless this run serves the open window), before any file is opened or any
+    // connection made. A root that isn't a folder stops the start either way.
+    let roots = match &a.write_root {
+        Some(write) => Some(automation_roots(&a.read_root, write)?),
+        None => None,
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    if a.live() {
+        let dir = control::settings_dir().ok_or_else(|| CliError::Bridge("can't find AniCraft's settings folder (no home folder)".into()))?;
+        let when_closed = a.when_closed.as_deref().and_then(craft_control::agents::WhenAppClosed::parse);
+        let read = roots.as_ref().map(|r| r.read().to_vec()).unwrap_or_default();
+        let write = roots.as_ref().and_then(|r| r.write().map(Path::to_path_buf));
+        let mut live = agents::LiveBackend::new(agents::config(dir, agents::consent_now, when_closed, read, write));
+        return mcp::serve(&mut live, std::io::stdin().lock(), out).map_err(CliError::Stdio);
+    }
+    // Every other run has both (`parse` checked).
+    let Some(roots) = roots else { return Err(CliError::Roots("mcp needs both --automation-read-root and --automation-write-root".into())) };
     if let Some(target) = &a.bridge {
         #[cfg(target_arch = "wasm32")]
         {
@@ -516,6 +533,11 @@ fn mcp_command(a: &McpArgs, out: &mut &mut dyn Write, err: &mut dyn Write) -> Re
         {
             let addr = control::parse_bridge_target(target).map_err(|reason| CliError::BridgeTarget { target: target.clone(), reason })?;
             let mut b = control::Bridge::new(addr).with_roots(&roots).map_err(CliError::Bridge)?;
+            // stdout carries the protocol; the notice goes to stderr.
+            let _ = writeln!(
+                err,
+                "anicraft-cli: mcp --bridge is deprecated and goes in a later release. With AI agents on in the ArtCraft Launcher (Settings › AI agents), plain `anicraft-cli mcp` finds the open AniCraft window by itself, with no --control port (docs/mcp.md)."
+            );
             return mcp::serve(&mut b, std::io::stdin().lock(), out).map_err(CliError::Stdio);
         }
     }

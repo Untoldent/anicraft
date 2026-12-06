@@ -416,6 +416,27 @@ fn the_js_player_matches_on_the_demo_and_on_go_to_loops() {
 }
 
 #[test]
+fn layer_and_keyframe_effects_come_across_as_the_evaluator_groups_them() {
+    // The demo with effects on every layer (ADR 0141): a tint and a blend mode on the layer,
+    // and on each layer's first keyframe a fade and a blur that a tween carries on where the
+    // layer has one. The page's groups and item colours match the evaluator's on every frame.
+    let mut doc = sample::demo();
+    let blur = |x: f32| anicraft_doc::FilterEntry::from(anicraft_doc::Filter::Blur { blur_x: x, blur_y: x, quality: 1 });
+    for (i, l) in doc.timeline_mut(0).layers.iter_mut().enumerate() {
+        let l = Arc::make_mut(l);
+        l.effects = anicraft_doc::Effects { color: ColorEffect::Tint { color: Rgba::hex(0x3366ff), amount: 0.25 }, blend: if i % 2 == 0 { BlendMode::Multiply } else { BlendMode::Normal }, filters: vec![blur(2.0)] };
+        for (k, key) in l.keyframes.iter_mut().enumerate() {
+            Arc::make_mut(key).effects = anicraft_doc::Effects { color: ColorEffect::Alpha(if k % 2 == 0 { 0.5 } else { 1.0 }), blend: BlendMode::Normal, filters: vec![blur(k as f32 * 4.0)] };
+        }
+    }
+    doc.sanitize();
+    let m = movie(&doc, &HtmlOptions::default());
+    let layers: Vec<&Value> = m.json["contents"].as_array().unwrap().iter().flat_map(|c| c["l"].as_array().unwrap()).collect();
+    assert!(layers.iter().any(|l| l["bl"] == "multiply") && layers.iter().any(|l| l["fx"].is_array() && l["lc"].is_array() && l["o"].is_number()), "the layers' effects are baked into the frames");
+    compare(&doc, &vec![(vec![], vec![]); 40]);
+}
+
+#[test]
 fn the_camera_and_layer_depth_come_across_and_buttons_answer_through_them() {
     // The fixture through a camera that pans, zooms, turns and tints over frames 1-20, with a
     // layer behind the stage (parallax): the knob is clicked where the camera shows it.
@@ -510,7 +531,7 @@ fn frames_are_baked_and_stored_once() {
 fn variable_width_strokes_become_filled_outlines() {
     use anicraft_doc::{ProfilePreset, Stroke};
     let mut doc = Document::default();
-    let shape = Shape { path: Arc::new(Path::line(Vec2::new(10.0, 10.0), Vec2::new(200.0, 10.0))), fill: None, stroke: Some(Stroke::new(Rgba::hex(0x00ff00), 10.0).with_profile(ProfilePreset::TaperEnd.profile())), fill_rule: FillRule::NonZero, merge: false, warp: None };
+    let shape = Shape { path: Arc::new(Path::line(Vec2::new(10.0, 10.0), Vec2::new(200.0, 10.0))), fill: None, stroke: Some(Stroke::new(Rgba::hex(0x00ff00), 10.0).with_profile(ProfilePreset::TaperEnd.profile())), fill_rule: FillRule::NonZero, merge: false, warp: None, primitive: None };
     let el = Element { id: ElementId(77), name: String::new(), transform: Affine::translate(5.0, 0.0), color: Default::default(), kind: ElementKind::Shape(shape) };
     Arc::make_mut(&mut doc.timeline_mut(0).layers[0]).keyframe_mut(0).unwrap().elements.push(Arc::new(el));
     let m = movie(&doc, &HtmlOptions::default());
@@ -525,7 +546,7 @@ fn stroke_caps_joins_and_dashes_reach_the_page() {
     use anicraft_doc::{Cap, Dash, Join, Stroke, StrokeStyle};
     let mut doc = Document::default();
     let style = StrokeStyle { cap: Cap::Butt, join: Join::Miter, miter_limit: 6.0, dash: Some(Dash::Dashed { lengths: vec![4.0, 1.5].into(), offset: 1.0 }) };
-    let line = |y: f32, st: Stroke| Shape { path: Arc::new(Path::line(Vec2::new(10.0, y), Vec2::new(200.0, y))), fill: None, stroke: Some(st), fill_rule: FillRule::NonZero, merge: false, warp: None };
+    let line = |y: f32, st: Stroke| Shape { path: Arc::new(Path::line(Vec2::new(10.0, y), Vec2::new(200.0, y))), fill: None, stroke: Some(st), fill_rule: FillRule::NonZero, merge: false, warp: None, primitive: None };
     let shapes = [line(10.0, Stroke::new(Rgba::BLACK, 3.0)), line(30.0, Stroke::new(Rgba::BLACK, 3.0).with_style(style)), line(50.0, Stroke::new(Rgba::BLACK, 3.0).with_style(StrokeStyle { dash: Dash::dotted(2.0), ..StrokeStyle::default() }))];
     for (i, sh) in shapes.into_iter().enumerate() {
         let el = Element { id: ElementId(70 + i as u64), name: String::new(), transform: Affine::scale(2.0, 2.0), color: Default::default(), kind: ElementKind::Shape(sh) };
@@ -608,6 +629,16 @@ fn bitmaps_and_sounds_are_embedded_once() {
     assert_eq!(js.eval("P.start().sounds"), json!([[0, "event", 1, false, 1, 1, null]]));
     let silent = movie(&doc, &HtmlOptions { sound: false, ..Default::default() });
     assert_eq!((silent.stats.sounds, silent.json["timelines"][0].get("snd")), (0, None));
+    // In and out points (ADR 0140) go to the page as the part to play, in seconds, to the
+    // sample: [in, out, offset into the first play], after the volume and the envelope.
+    {
+        let k = Arc::make_mut(&mut doc.timeline_mut(0).layers[0]).keyframe_mut(0).unwrap();
+        k.sound = Some(anicraft_doc::FrameSound { in_frames: 20, out_frames: Some(60), offset_frames: 10, repeat: 2, ..anicraft_doc::FrameSound::new(anicraft_doc::SoundId(60)) });
+    }
+    let m = movie(&doc, &HtmlOptions::default());
+    assert_eq!(m.json["timelines"][0]["snd"]["0"], json!([[0, "event", 2, false, 1, 1, null, [0.0025, 0.0075, 0.00125]]]));
+    let mut js = Js::new(&m);
+    assert_eq!(js.eval("P.start().sounds"), json!([[0, "event", 2, false, 1, 1, null, [0.0025, 0.0075, 0.00125]]]));
     // A bitmap without Allow Smoothing says so; the page draws it with hard pixel edges, and
     // an SVG frame marks its image pixelated (ADR 0050).
     if let Some(b) = doc.bitmaps.first_mut() {

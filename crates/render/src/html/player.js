@@ -343,13 +343,19 @@ var AniCraft = (function () {
       let lcx = L.v ? Object.assign({}, cx, { xf: L.v }) : cx;
       // A layer that follows a parent layer is placed by it (`r`, ADR 0113).
       if (L.r) lcx = Object.assign({}, lcx, { xf: mul(lcx.xf, L.r) });
-      // A layer below full opacity (ADR 0111) fades as one group, as eval.rs draws it.
+      // A layer below full opacity (ADR 0111), or with a blend mode or filters of its own or
+      // of its keyframe (ADR 0141), draws as one group, as eval.rs draws it; its colour
+      // effect (`lc`) colours each item in it.
       let faded = null;
-      if (L.o !== undefined && cx.masks === null && !isMask) {
-        faded = dl.groups.length;
-        dl.groups.push({ parent: cx.group, alpha: Math.min(Math.max(L.o, 0), 1), blend: "normal", clip: clip, filters: null, margin: 0 });
-        lcx = Object.assign({}, lcx, { group: faded });
-        if (v) v.groupBegin(faded, dl.groups[faded]);
+      if (cx.masks === null && !isMask) {
+        const filters = Array.isArray(L.fx) && L.fx.length ? L.fx : null;
+        if (L.lc) lcx = Object.assign({}, lcx, { c: concat(lcx.c, L.lc) });
+        if (L.o !== undefined || L.bl || filters) {
+          faded = dl.groups.length;
+          dl.groups.push({ parent: cx.group, alpha: L.o === undefined ? 1 : Math.min(Math.max(L.o, 0), 1), blend: L.bl || "normal", clip: clip, filters: filters, margin: filters ? L.fm || 0 : 0 });
+          lcx = Object.assign({}, lcx, { group: faded });
+          if (v) v.groupBegin(faded, dl.groups[faded]);
+        }
       }
       for (const e of L.e) evalElement(M, e, lcx, clip, masks, dl, play, v);
       if (faded !== null && v) v.groupEnd(faded, dl.groups[faded]);
@@ -1313,14 +1319,16 @@ var AniCraft = (function () {
     for (const n of this.nodes) if (n.kind === GRAPHIC) this.graphics.set(n.key, n.frame);
   };
   // The sounds of timeline `tl`'s keyframes starting at `frame`, as
-  // [sound, sync, repeat, loop, span, gain, envelope], the gain times `gain`.
+  // [sound, sync, repeat, loop, span, gain, envelope, part?], the gain times `gain`.
   // On a button's frame (`button`) a stream plays as an event: the frame has no span to stream
   // over (ADR 0057).
   Run.prototype.soundsAt = function (tl, frame, gain, button) {
     for (const s of (tl.snd && tl.snd[frame]) || []) {
       if (this.sounds.length >= MAX_SOUNDS_PER_STEP) return;
       const sync = button && s[1] === "stream" ? "event" : s[1];
-      this.sounds.push([s[0], sync, s[2], s[3], s[4], (s[5] === undefined ? 1 : s[5]) * gain, s[6] || null]);
+      const out = [s[0], sync, s[2], s[3], s[4], (s[5] === undefined ? 1 : s[5]) * gain, s[6] || null];
+      if (s[7]) out.push(s[7]);
+      this.sounds.push(out);
     }
   };
   // Where the pointer is, for buttonSounds.

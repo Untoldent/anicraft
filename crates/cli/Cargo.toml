@@ -31,6 +31,10 @@ clap.workspace = true
 # port (and `mcp --bridge`) is left out of wasm32 builds.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 getrandom = "0.3"
+# Plain `mcp`: the open window while agents may use AniCraft, through the shared live client and
+# its challenge sign-in (src/agents.rs).
+craft-control.workspace = true
+craft-automation.workspace = true
 
 [dev-dependencies]
 # Man pages and shell completions, written by `examples/man-and-completions.rs` (RFC-0018 rule 1.9).

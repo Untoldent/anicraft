@@ -1,6 +1,6 @@
 # Command reference
 
-Everything you can do in AniCraft is a command: the menus, the shortcuts, the command palette (**Ctrl+K**, macOS **⌘K**), `anicraft-cli` and AI assistants over MCP all run the same 406 commands, listed here by menu. The id is what scripts and [working headless](../working-headless.md) use; the parameters are what a command takes as JSON. Commands that change the document are one undo step each. Your own shortcuts (**Help › Keyboard Shortcuts**) replace the defaults shown here; see the [shortcut reference](shortcuts.md).
+Everything you can do in AniCraft is a command: the menus, the shortcuts, the command palette (**Ctrl+K**, macOS **⌘K**), `anicraft-cli` and AI assistants over MCP all run the same 433 commands, listed here by menu. The id is what scripts and [working headless](../working-headless.md) use; the parameters are what a command takes as JSON. Commands that change the document are one undo step each. Your own shortcuts (**Help › Keyboard Shortcuts**) replace the defaults shown here; see the [shortcut reference](shortcuts.md).
 
 This page is generated from the command registry, so it always matches the version of AniCraft it came with.
 
@@ -13,7 +13,7 @@ This page is generated from the command registry, so it always matches the versi
 - **New from Template…** `file.new_from_template`
   Parameters: `{template? (a built-in template's id, from file.templates) | path? (a template file: any .anicraft opens as a new, untitled document)}`
 - **Open…** `file.open` · **Ctrl+O** (macOS **⌘O**)
-  Parameters: `{path, unsaved? (opens it as unsaved work: a restored copy), untitled? (with no file name, so Save asks for one)}`
+  Parameters: `{path (.anicraft; an Animate .fla, .xfl or XFL folder; a Lottie .json or dotLottie .lottie animation, opened as a new unsaved document → {report, left_out, layers, motion_tweens}), unsaved? (opens it as unsaved work: a restored copy), untitled? (with no file name, so Save asks for one)}`
 - **Save** `file.save` · **Ctrl+S** (macOS **⌘S**)
   Parameters: `{path?, confirm?}`
 - **Save As…** `file.save_as` · **Ctrl+Shift+S** (macOS **⇧⌘S**)
@@ -23,7 +23,7 @@ This page is generated from the command registry, so it always matches the versi
 - **Export Frame as PNG…** `file.export_png` · File › Export
   Parameters: `{path, frame? (in the current scene), scale?, background? (default true: the stage colour; false: transparent)}`
 - **Import to Stage…** `file.import` · File › Import · **Ctrl+R** (macOS **⌘R**) · changes the document
-  Parameters: `{path (.svg, .png, .jpg; or a .wav, .ogg or .mp3 sound: onto a new layer at the playhead), x?, y? (top-left on the stage; default: centred), cx?, cy? (centred on that point instead), layer? (new (default) | active: a one-layer drawing goes into the active layer's keyframe at the playhead), match_stage?: false (SVG only: set the stage to the SVG size rounded up to whole pixels, and place it at the origin unless coordinates are given)}`
+  Parameters: `{path (.svg, .png, .jpg, .psd; or a .wav, .ogg or .mp3 sound: onto a new layer at the playhead), x?, y? (top-left on the stage; default: centred), cx?, cy? (centred on that point instead), layer? (new (default) | active: a one-layer drawing goes into the active layer's keyframe at the playhead), match_stage?: false (SVG only: set the stage to the SVG size rounded up to whole pixels, and place it at the origin unless coordinates are given)}`
 - **Export Frame as SVG…** `file.export_svg` · File › Export
   Parameters: `{path, frame? (in the current scene), confirm?}`
 - **Export Video…** `file.export_video` · File › Export
@@ -136,7 +136,7 @@ This page is generated from the command registry, so it always matches the versi
 - **Clear Keyframe** `timeline.clear_keyframe` · Insert › Timeline · **Shift+F6** (macOS **⇧F6**) · changes the document
   Parameters: `{layer? | layers?: [..] | all_layers?: true (every layer with a keyframe there, as Shift+F6 with no frame selection), frame?, count?}`
 - **Create Motion Tween** `timeline.create_motion_tween` · changes the document
-  Parameters: `{layer?, frame?} (several objects on the key become one graphic symbol; a one-frame span grows to a second)`
+  Parameters: `{layer?, frame?, kind?: graphic|movie_clip|button (default: graphic)} (raw artwork or bitmaps or groups or several objects on the key become one symbol and report it; a one-frame span grows to a second)`
 - **Create Classic Tween** `timeline.create_tween` · changes the document
   Parameters: `{layer?, frame?, easing? (as timeline.set_easing takes it)}`
 - **Create Shape Tween** `timeline.create_shape_tween` · changes the document
@@ -153,6 +153,8 @@ This page is generated from the command registry, so it always matches the versi
   Parameters: `{} (a camera layer on top of the scene, at rest: it sees the stage as it is; nothing happens if there is one)`
 - **New Scene** `scene.new` · changes the document
   Parameters: `{name?}`
+- **New Symbol…** `library.new_symbol` · **Ctrl+F8** (macOS **⌘F8**) · changes the document
+  Parameters: `{name? (default: the next free “Symbol n”), kind?: graphic|movie_clip|button (default: graphic), folder?: Library folder id (default: the top level), edit?: bool (default: true: open the new symbol for editing)} → {symbol, name, kind}: creates an empty symbol in the Library without placing it on the stage`
 
 ## Modify
 
@@ -160,6 +162,8 @@ This page is generated from the command registry, so it always matches the versi
   Parameters: `{width?, height?, fps?, background?: "#rrggbb"}`
 - **Envelope** `modify.envelope` · Modify › Transform
   Parameters: `{} opens an envelope around the selected shapes and drawing objects on the active layer (ADR 0080): a mesh of 4 × 4 Bézier control points over their bounds, at rest → {points: [[x, y] × 16] (row by row from the top-left), bounds: [x, y, w, h], shapes}. Then modify.envelope_move bends them. Symbols, text, groups and bitmaps can't be bent: break them apart first`
+- **Distort** `modify.distort` · Modify › Transform
+  Parameters: `{} opens a distortion of the selected shapes and drawing objects on the active layer (ADR 0142): a frame round their bounds whose four corners move freely, at rest → {corners: [[x, y] × 4] (clockwise from the top-left), bounds: [x, y, w, h], shapes}. Then modify.distort_move reshapes them, and modify.envelope_close ends it. Symbols, text, groups and bitmaps can't be distorted: break them apart first`
 - **Delete Layer** `layer.delete` · Modify › Timeline · changes the document
   Parameters: `{layer? | layers?: [ids] (default: every layer selected in the layer list; a folder goes with its contents)}`
 - **Move Layer Up** `layer.move_up` · Modify › Timeline · changes the document
@@ -169,7 +173,7 @@ This page is generated from the command registry, so it always matches the versi
 - **Mask** `layer.toggle_mask` · Modify › Timeline · changes the document
   Parameters: `{layer?} turns the layer into a mask over the layer below, or back into a normal layer. A new mask is locked: unlocked, its edge shows on the stage in the layer colour, to pick and reshape it`
 - **Layer Properties** `layer.set_properties` · Modify › Timeline · changes the document
-  Parameters: `{layer?, name?, type?: normal|mask|masked|guide|guided, mask?: coverage|alpha|luminance (a mask layer's mask type), color?, outline?: bool (view as outlines), height?: 100|200|300, opacity?: 0..100 (percent), visible?, locked?, onion?} sets several at once, as one undo step; answers with the layer's properties`
+  Parameters: ``{layer? | layers?: [ids] (default: every layer selected in the layer list), name? (one layer only), type?: normal|mask|masked|guide|guided, mask?: coverage|alpha|luminance (a mask layer's mask type), color?, outline?: bool (view as outlines), height?: 100|200|300, opacity?: 0..100 (percent), visible?, locked?, onion?} sets several at once, on every one of the layers, as one undo step; answers with the layer's properties (several layers: the first one's, and `layers`, the layers set). A layer's effects are layer.set_effects``
 - **Remove Camera** `camera.remove` · Modify › Timeline · changes the document
   Parameters: `{} (removes the camera layer and its moves; asks first when the camera is animated)`
 - **Remove Parent** `layer.remove_parent` · Modify › Timeline · changes the document
@@ -224,6 +228,8 @@ This page is generated from the command registry, so it always matches the versi
   Parameters: `{} combine with op punch`
 - **Crop** `modify.crop` · Modify › Combine Objects · changes the document
   Parameters: `{} combine with op crop`
+- **Create Object** `modify.create_object` · Modify › Combine Objects · changes the document
+  Parameters: `{} turns the selected raw shapes on the active layer into a drawing object (a group of the merged pieces when they have more than one colour or keep lines) → {created}`
 - **Rotate 90° CW** `modify.rotate_cw` · Modify › Transform · **Ctrl+Shift+9** (macOS **⇧⌘9**) · changes the document
   Parameters: `{origin?: selection|registration|center (default: the mode set with modify.transform_origin; selection unless changed)} about the centre of the whole selection, or each selected object about its own point`
 - **Rotate 90° CCW** `modify.rotate_ccw` · Modify › Transform · **Ctrl+Shift+7** (macOS **⇧⌘7**) · changes the document
@@ -282,6 +288,28 @@ This page is generated from the command registry, so it always matches the versi
   Parameters: `{distance (stage units, above 0 up to 1000), direction?: expand|inset (default expand), id? (default: the selected shapes)} moves each fill's outline out or in by the distance: expanding rounds corners, insetting keeps them; holes shrink as the fill grows; a fill thinner than twice an inset is removed. A drawing object's line follows its new outline → {changed, removed}`
 - **Soften Fill Edges…** `modify.soften_fill_edges` · Modify › Shape · changes the document
   Parameters: `{distance (the soft edge's width in stage units, above 0 up to 1000), steps? (1..=50 bands, default 4), direction?: expand|inset (default expand: the edge is added round the fill; inset: taken from it), id? (default: the selected shapes)} surrounds each fill with bands of its own paint whose alpha steps down outwards: band i of n has (n + 1 - i) / (n + 1) of the fill's alpha. Colour and gradient fills only → {softened, bands}`
+- **Smooth** `modify.smooth` · Modify › Shape · changes the document
+  Parameters: ``{strength? (1..=100, default 50), below?, above? (degrees, 0..=180: Advanced Smooth's “smooth angle below” and “smooth angle above”. A corner's angle is the one between the two segments meeting there, 180 where the outline runs straight through; only corners at most `below` or at least `above` are smoothed, the rest keep their place and handles. Neither: every corner), id? (default: the selected shapes)} softens the curves of the selected lines and fill outlines and evens out small bumps; repeatable → {changed}``
+- **Straighten** `modify.straighten` · Modify › Shape · changes the document
+  Parameters: `{strength? (1..=100, default 50), id? (default: the selected shapes)} makes nearly straight segments into lines and flattens gentle curves on the selected lines and fill outlines; repeatable → {changed}`
+- **Advanced Smooth…** `modify.advanced_smooth` · Modify › Shape · **Ctrl+Alt+Shift+M** (macOS **⌥⇧⌘M**) · changes the document
+  Parameters: `{strength?, below?, above?, id?} modify.smooth under the name the window opens its dialog by (smooth angle below, smooth angle above, smoothing strength); from the CLI and MCP the two are the same command → {changed}`
+- **Advanced Straighten…** `modify.advanced_straighten` · Modify › Shape · **Ctrl+Alt+Shift+N** (macOS **⌥⇧⌘N**) · changes the document
+  Parameters: `{strength?, id?} modify.straighten under the name the window opens its dialog by (straighten strength); from the CLI and MCP the two are the same command → {changed}`
+- **Optimize Curves…** `modify.optimize` · Modify › Shape · changes the document
+  Parameters: `{strength? (0..=100, default 50; tolerance is 0 at 0, else 0.05 + 8 * (strength / 100)^2 stage units), repeat?: bool (run until the point count stops dropping), id? (default: the selected shapes)} removes points from the selected lines and fill outlines while keeping their shape → {before, after}`
+- **Split Audio** `sound.split` · Modify › Timeline · changes the document
+  Parameters: `{layer?, frame?} (a Stream sound is cut at the frame: a keyframe is made there and the sound carries on from it, so each half can be moved, trimmed and faded on its own; a sound that repeats or loops keeps repeating after the cut, and an effect is divided between the halves)`
+- **Reverse Frames** `timeline.reverse_frames` · Modify › Timeline · changes the document
+  Parameters: `{layer? | layers?: [..], frame?, count?} (default: each layer whole) → {reversed (keyframes), from, to}: the frames play backwards, frame for frame; tweens run the other way with their eases played backwards, motion tweens inside their own spans. A range that cuts a tween part-way grows to that tween's keyframes; frames after the range that held its last keyframe hold what is last now`
+- **Convert to Frame-by-Frame Animation** `timeline.convert_to_frame_by_frame` · Modify › Timeline · changes the document
+  Parameters: `{layer? | layers?: [..], frame?, count?, every?: 1–100 (a keyframe on every frame, every 2nd, every 3rd …; default 1)} → {spans, keyframes}: each classic, shape or motion tween (and each tweened armature pose) on the frames becomes keyframes holding what its frames showed; a tween the range touches is converted whole`
+- **Distribute to Keyframes** `modify.distribute_to_keyframes` · Modify › Timeline · changes the document
+  Parameters: `{} → {keyframes: [first frames], inserted}: each selected object at the playhead gets a keyframe of its own, one frame after another from the keyframe they were on, bottom object first. What isn't selected stays on the first. The keyframe's own frames are used; frames are inserted (later keyframes move right) only when it has fewer than there are objects`
+- **Break Apart Symbol to Layers** `modify.break_apart_to_layers` · changes the document
+  Parameters: ``{} → {folder, layers: [ids], frames, left_out: [..]}: the selected graphic or movie clip instance is replaced by its symbol's layers, with their keyframes and tweens, in a folder above its layer, from the frame its keyframe starts on, placed and coloured as the instance was. The symbol stays in the Library. `left_out` names what layers can't carry (the instance's filters, its blend mode, and the exact in-betweens of a motion tween when the instance is turned, flipped or stretched: its keys stay exact)``
+- **Convert Layers to Symbol** `modify.layers_to_symbol` · changes the document
+  Parameters: `{layers?: [ids] | layer? (default: the layers selected in the layer list; a folder or mask goes with what is in it), name? (default: the next free “Symbol n”), kind?: graphic|movie_clip (default: graphic), folder?: Library folder id} → {symbol, instance, name, layer, layers (moved)}: the layers move into a new symbol, and one layer holding an instance of it takes their place, for as many frames as they had`
 - **Convert Audio to Keyframes…** `sound.to_keyframes` · Modify › Timeline · changes the document
   Parameters: `{property: scale|scale_x|scale_y|alpha|x|y|rotation|first_frame, min, max (the property's value in silence and at the loudest frame: scale % of the object's size, alpha %, x and y pixels from where it is, rotation degrees from how it is turned, first_frame a 0-based frame of the graphic symbol), layer? (the layer that gets the keys; default the active layer), element? (the object on it; default the selected one, or the only one), sound_layer?, sound_frame? (the sound's keyframe; default the sound at the playhead), threshold? (0–0.99 of the loudest frame: quieter is silence; default 0.05), smoothing? (0–24 frames either side; default 1), channel?: both|left|right, step? (a key every n frames, 1–240; default 1), output?: auto|keyframes|motion (motion writes the property's curve in the motion tween on the span; auto picks it when the span has one), from?, to? (frames; default the frames the sound is heard on)} → {keys, from, to, output, property, layer, element}`
 - **Auto Lip-Sync…** `sound.lip_sync` · Modify › Timeline · changes the document
@@ -306,6 +334,10 @@ This page is generated from the command registry, so it always matches the versi
   Parameters: `{} (on the last frame it stays there)`
 - **Previous Frame** `timeline.prev_frame` · **,**
   Parameters: `{} (on the first frame it stays there)`
+- **Previous Keyframe** `timeline.prev_keyframe` · **Alt+,** (macOS **⌥,**)
+  Parameters: `{layer? | layers?: [..] | all_layers?: true} (the active layer's keyframes unless told otherwise; before the first one it stays there)`
+- **Next Keyframe** `timeline.next_keyframe` · **Alt+.** (macOS **⌥.**)
+  Parameters: `{layer? | layers?: [..] | all_layers?: true} (the active layer's keyframes unless told otherwise; after the last one it stays there)`
 - **Go to First Frame** `timeline.first_frame` · **Home**
   Parameters: `{}`
 - **Go to Last Frame** `timeline.last_frame` · **End**
@@ -334,7 +366,17 @@ These commands have no menu item: the panels, the stage and the timeline use the
 - **Envelope** `modify.envelope_move` · changes the document
   Parameters: `{points: [[x, y] × 16] (the whole mesh) | index: 0..15, x, y (one control point; a corner or side handle moves the inner points with it, as a Coons patch), tolerance? (stage units, default 0.05)} bends the open envelope's shapes from where they were when it opened → {points, shapes}. One undo step`
 - **Close Envelope** `modify.envelope_close` · changes the document
-  Parameters: `{} closes the open envelope: bent raw shapes merge with the drawing they now touch (as after a move). Nothing to close is no error → {closed}`
+  Parameters: `{} closes the open envelope or distortion: bent raw shapes merge with the drawing they now touch (as after a move). Nothing to close is no error → {closed}`
+- **Distort** `modify.distort_move` · changes the document
+  Parameters: `{corners: [[x, y] × 4] (the whole frame, clockwise from the top-left) | index: 0..3, x, y (one corner), tolerance? (stage units, default 0.05)} reshapes the open distortion's shapes from where they were when it opened: each point keeps its share of the way across and down the frame, so the frame's sides stay straight and lines inside it curve unless the frame is a parallelogram → {corners, shapes, exact: whether the frame is a parallelogram (the distortion is then one matrix, and gradient and bitmap fills follow it exactly), fills_kept: the gradient and bitmap fills left where they were because it is not}. One undo step`
+- **Rectangle Primitive** `draw.rect_primitive` · changes the document
+  Parameters: `{x, y, w, h, radius? (every corner) | radii?: [top-left, top-right, bottom-right, bottom-left] (stage units; negative turns a corner inwards; each is held to half the shorter side), fill?, stroke?, stroke_width?, profile?, cap?, join?, style?, dash?} draws a rectangle that keeps its corner radii editable (modify.primitive). Always a drawing object → {element, kind, primitive}`
+- **Oval Primitive** `draw.oval_primitive` · changes the document
+  Parameters: `{x, y, w, h, start?, end? (degrees 0..=360, clockwise from three o'clock; equal: the whole oval; default 0), inner? (the hole's radius as a percentage of the oval's, 0..=99, default 0), close?: bool (default true; false leaves a part of the oval as an open arc, which has a line and no fill), fill?, stroke?, stroke_width?, profile?, cap?, join?, style?, dash?} draws an oval that keeps its angles and inner radius editable (modify.primitive). Always a drawing object → {element, kind, primitive}`
+- **Primitive Options** `modify.primitive` · changes the document
+  Parameters: `{id? (default: the one selected shape), w?, h? (about its centre), and for a rectangle radius? | radii?: [tl, tr, br, bl], for an oval start?, end?, inner?, close?} changes a Rectangle or Oval Primitive's options and draws its outline again from them; with none of them, only reads. A shape whose outline was edited by hand is no longer a primitive, and says so → {id, primitive: {kind: rect, w, h, radii} | {kind: oval, w, h, start, end, inner, close}}`
+- **Magic Wand Selection** `raw.select_wand` · changes the document
+  Parameters: `{x, y (stage coordinates), threshold? (0..=200, default 10: how far each of a pixel's red, green, blue and alpha, 0 to 255, may be from the clicked pixel's), smoothing?: pixels|rough|normal|smooth (default normal: the selection's edge may leave the pixels' edges by 0, 0.5, 1 or 2 bitmap pixels), add?: bool} the Lasso's Magic Wand: on the topmost filled shape under the point, which must be a bitmap that has been broken apart (Modify › Break Apart), selects the area of pixels joined to the clicked one, side to side, whose colour is within the threshold of it. The bitmap is cut along the area's edge, as the Lasso cuts (deselecting heals it). In a tiled bitmap fill the area stays within the copy clicked. Bitmaps of up to 4096 × 4096 pixels → {selected, cut, whole, pixels: the area's size in bitmap pixels, points: the points of its edge, edge_tolerance: how far (in bitmap pixels) the edge may leave the pixels' edges (more than the smoothing asked for when the edge had to be thinned to 10,000 points)}`
 - **Publish Settings** `publish.settings_set` · changes the document
   Parameters: `{profile? (a whole profile, as publish.settings_get returns it), format? (html | gif | apng | webp | video | lottie | sprite_sheet | png_sequence | png | svg | audio), enabled?, output? (relative to the document's folder; {name} is the document's name), and that format's options: title, sound, fit (html); from, to, scale, loop (gif); from, to, scale, loop (true, false or how many times it plays; 0: forever), background (apng, webp); from, to, scale, audio (video); from, to, background (lottie); from, to, scale, columns, padding, background (sprite_sheet); from, to, scale, background (png_sequence); frame, scale, background (png); frame (svg); from, to, rate, bits (audio). from/to/frame are movie frames, null for the movie's ends}`
 - **Open Recent** `file.open_recent`
@@ -400,9 +442,15 @@ These commands have no menu item: the panels, the stage and the timeline use the
 - **Mask Type** `layer.set_mask` · changes the document
   Parameters: `{mask: coverage|alpha|luminance, layer?} how a mask layer reveals the layers it masks: coverage (its fills' area), alpha (its artwork's opacity: gradients and faded shapes make soft edges) or luminance (its brightness: white shows, black hides; SVG's mask) (ADR 0070)`
 - **Get Layer Properties** `layer.properties`
-  Parameters: `{layer?} the layer's name, type, mask type (mask layers), colour, outline, height (percent), opacity (percent), visible, locked and onion`
+  Parameters: `{layer?} the layer's name, type, mask type (mask layers), colour, outline, height (percent), opacity (percent), visible, locked, onion, and its effects when it has some (as layer.effects gives them)`
+- **Layer Effects** `layer.set_effects` · changes the document
+  Parameters: `{layer? | layers?: [ids] (default: every layer selected in the layer list), the colour effect as element.set_color_effect takes it (style?, alpha?, brightness?, tint?, tint_amount?, red_multiplier? … alpha_offset?), blend?: normal|layer|darken|multiply|lighten|screen|overlay|hardlight|add|subtract|difference|invert|alpha|erase, filters?: [..] (as element.set_filters takes them; [] removes them), clear?: true (no effects, before anything else given is set)} a colour effect, a blend mode and filters for everything the layer draws, on every frame, in the movie and every export (ADR 0141). Values not given are kept. Only layers that draw artwork take effects: folders, the camera, mask and guide layers are skipped → {layers: [changed], skipped: [ids], effects: the first one's}`
+- **Frame Effects** `timeline.set_frame_effects` · changes the document
+  Parameters: `{layer? | layers?: [ids] (default: every layer selected in the layer list), frame? (default: the playhead), and the values layer.set_effects takes} the same three for the span of the keyframe at the frame, inside the layer's own (ADR 0141): a classic or shape tween carries the colour effect and the filters to the next keyframe's. Layers with no keyframe there are skipped → {layers, skipped, frame: the keyframe's first frame, effects}`
+- **Get Layer Effects** `layer.effects`
+  Parameters: `{layer?, frame? (default: the playhead)} → {layer, takes: whether a layer of this type takes effects, effects: {color, blend, filters} (the layer's), keyframe: the first frame of the keyframe at the frame (null on an empty frame), frame_effects: that keyframe's (as authored), shown: {opacity (percent, with the layer's opacity), blend, filters: how many draw} at the frame}`
 - **Camera** `camera.set` · changes the document
-  Parameters: `{x?, y? (camera centre, stage px), dx?, dy? (pan by), zoom? (%, 5–2000), zoom_by? (factor), rotation? (°), rotate_by? (°), reset?: bool, frame?, and the colour effect as element.set_color_effect takes it: style?: none|brightness|tint|advanced, brightness? (%), tint? (#rrggbb), tint_amount? (%), red_multiplier? … blue_offset? (the camera has no opacity: no alpha values)}`
+  Parameters: `{x?, y? (camera centre, stage px), dx?, dy? (pan by), zoom? (%, 5–2000), zoom_by? (factor), rotation? (°), rotate_by? (°), reset?: bool, frame?, and the colour effect as element.set_color_effect takes it: style?: none|brightness|tint|advanced, brightness? (%), tint? (#rrggbb), tint_amount? (%), red_multiplier? … blue_offset? (the camera has no opacity: no alpha values)}. On a frame a keyframe holds (no keyframe of its own, no tween) the edit lands on that keyframe, as an edit on the stage does, and the result says so: {keyframe (its frame), note}; insert a keyframe first to key the camera at the frame`
 - **Camera Info** `camera.info`
   Parameters: `{frame?} → the camera at the frame (x, y, zoom %, rotation °, tint) and its frame on the stage`
 - **Layer Depth** `layer.set_depth` · changes the document
@@ -556,7 +604,7 @@ These commands have no menu item: the panels, the stage and the timeline use the
 - **Transform** `element.set_transform` · changes the document
   Parameters: `{x?, y?, sx?, sy?, rotation? (degrees)} x and y place the registration point. A new scale or rotation alone is applied about a symbol instance's transformation point when it has one (modify.transformation_point), else about the registration point`
 - **Fill Colour** `element.set_fill` · changes the document
-  Parameters: `{color: "#rrggbb" | "#rrggbbaa" | null, or on: true | false} (the alpha is the fill's own; 00 is a clear fill, not the same as null. on: false turns the fill off like null; on: true puts back the fill each shape had before, else the tool's fill colour. With only raw lines selected the fill goes to what they surround)`
+  Parameters: `{color: "#rrggbb" | "#rrggbbaa" | null, or on: true | false, or alpha: 0..1 (alone: only the opacity of each selected solid fill, which keeps its colour; gradient and bitmap fills are left as they are → {changed})} (the alpha is the fill's own; 00 is a clear fill, not the same as null. on: false turns the fill off like null; on: true puts back the fill each shape had before, else the tool's fill colour. With only raw lines selected the fill goes to what they surround)`
 - **Stroke** `element.set_stroke` · changes the document
   Parameters: `{on?: true | false (false removes the stroke like color: null; true puts back the stroke each shape had before, else the tool's), color?: "#rrggbb" | "#rrggbbaa" | null, width?, profile?: uniform|taper_both|taper_start|taper_end|bulge|pinch | [[t, left, right], ..], cap?, join?, miter?, style?, dash?, dash_offset?, dot_spacing? (as stroke.set_style)}`
 - **Alpha** `element.set_alpha` · changes the document
@@ -568,7 +616,7 @@ These commands have no menu item: the panels, the stage and the timeline use the
 - **Filters** `element.set_filters` · changes the document
   Parameters: `{filters: [{type: blur|drop_shadow|glow|bevel|gradient_glow|gradient_bevel|adjust_color, …values, enabled?: bool (default true; false switches it off, keeping its settings)}]} replaces the selected movie clip and button instances' filters (in order; [] removes them). Bevel: shadow_color, highlight_color, side: inner|outer|full, knockout; gradient filters: stops: [{offset 0..1, color "#rrggbbaa"}] (Gradient Glow's start and Gradient Bevel's middle stay transparent)`
 - **Looping** `element.set_loop` · changes the document
-  Parameters: `{loop?: loop|play_once|single_frame, first_frame?}`
+  Parameters: `{loop?: loop|play_once|single_frame, first_frame? (0-based), keyframe?: true (the change starts at the playhead: a keyframe is made there first when the frame is inside a longer one, as the Frame Picker's Create Keyframe does; a motion tween's span stays whole)} for the selected symbol instances → {instances, keyframe: whether one was made}`
 - **Symbol Type** `symbol.set_kind` · changes the document
   Parameters: `{kind: graphic|movie_clip|button, symbol?: id (default: the symbols of every selected instance)}`
 - **9-Slice Scaling** `symbol.set_scale_grid` · changes the document
@@ -581,8 +629,10 @@ These commands have no menu item: the panels, the stage and the timeline use the
   Parameters: ``{index, at} moves this scene's guide `index` (as view.aids lists them) to `at`; refused while guides are locked``
 - **Delete Guide** `view.guide_delete` · changes the document
   Parameters: ``{index} removes this scene's guide `index`; refused while guides are locked``
+- **Marquee Takes Touched Objects** `view.select_touching`
+  Parameters: `{on?: bool} (default: toggle) the marquee takes the objects it only touches (on, as AniCraft starts) or only the objects wholly inside it; kept with the preferences`
 - **Rulers, Grid and Guides** `view.aids`
-  Parameters: `{} whether the rulers, grid and guides show and snap, whether selection edges are hidden, the grid's and guides' settings, and this scene's guides [{axis, at}, ..]`
+  Parameters: `{} whether the rulers, grid and guides show and snap, whether selection edges are hidden, whether the marquee takes objects it only touches (select_touching), the grid's and guides' settings, and this scene's guides [{axis, at}, ..]`
 - **Combine Objects** `modify.combine` · changes the document
   Parameters: `{op: union|intersect|punch|crop} combines the selected shapes on the active layer, bottom to top as they are stacked (ADR 0073). union: one drawing object of everything (a group of the merged pieces when they have more than one colour or keep lines); intersect: the area every one covers, in the topmost's fill and stroke; punch: the topmost's area cut out of each of the others; crop: each of the others cut to the topmost's area. Punch and crop remove the topmost. A result of one fill (or one line) is a drawing object, one of several is a group of raw shapes → {op, created}`
 - **List Library** `library.items`
@@ -607,6 +657,8 @@ These commands have no menu item: the panels, the stage and the timeline use the
   Parameters: `{bitmap} the selected bitmaps and bitmap-filled shapes show another bitmap: a placed bitmap keeps its transform and top-left corner and takes the new bitmap's size; a bitmap fill keeps its shape and fill transform`
 - **Swap Symbol** `element.swap_symbol` · changes the document
   Parameters: `{symbol} the selected instances show another symbol, keeping their transform, colour effect, blending, filters, looping, actions and instance name`
+- **List Symbol Frames** `library.symbol_frames`
+  Parameters: `{symbol? (default: the selected instance's), from?: first frame to list (0-based, default 0), limit? (default 200, at most 1000; fewer on a timeline with very many layers), keyframes?: true (only frames where a keyframe starts)} → {symbol, name, kind, frames: the timeline's length, list: [{frame, key: whether a keyframe starts there, label?}], next: where the next page starts (null at the end), instance: {id, loop: loop|play_once|single_frame, first_frame, shown: the frame it shows at the playhead} for the selected instance of it (null without one)}. Choose a frame with element.set_loop {first_frame}`
 - **Drop** `draw.drop` · changes the document
   Parameters: `{} the selected raw shapes cut and join the raw shapes they touch (after a move), on each layer`
 - **Float** `draw.float` · changes the document
@@ -628,7 +680,7 @@ These commands have no menu item: the panels, the stage and the timeline use the
 - **Delete Anchor Points** `path.delete_points` · changes the document
   Parameters: `{id, cmds: [..]}`
 - **Convert Anchor Point** `path.convert_point` · changes the document
-  Parameters: `{id, cmd, smooth: bool}`
+  Parameters: `{id, cmd, smooth: bool, handle?: [dx, dy]} (with smooth and handle, sets mirrored handles at anchor + (dx, dy) after and anchor - (dx, dy) before; zero handle makes no change)`
 - **Continue Path** `path.extend` · changes the document
   Parameters: `{id, d: SVG path data (stage space) of the new piece, drawn away from the end it continues, end?: "end" | "start" (default end), close?: bool}: continues an open path (one subpath, not closed) from one of its ends, as the Pen does (ADR 0115). The piece joins the path's own end point (its M is where the pen started and isn't kept); with close the path is closed after it`
 - **Bend Segment** `path.bend_segment` · changes the document
@@ -636,7 +688,9 @@ These commands have no menu item: the panels, the stage and the timeline use the
 - **Move Point** `raw.move_point` · changes the document
   Parameters: ``{x, y, to_x, to_y, with?: [[x, y], ..], points?: [[id, cmd], ..], snap?, slop?, merge?: bool} moves the corner or end at (x, y), with every raw shape that shares it, to (to_x, to_y), snapped within `snap` to points, lines and fill edges (while Snap to Objects is on); the anchors at `with` move by as much; returns the points to pass on while a drag goes on``
 - **Select Parts** `raw.select_rect` · changes the document
-  Parameters: `{x0, y0, x1, y1, add?: bool} the marquee, on every visible, unlocked layer: the parts of raw fills and strokes under the rectangle (cut at its edges, per layer) and the objects it touches`
+  Parameters: ``{x0, y0, x1, y1, add?: bool, touch?: bool} the marquee, on every visible, unlocked layer: the parts of raw fills and strokes under the rectangle (cut at its edges, per layer) and the objects it touches, or with `touch` false only the objects wholly inside it (default: as view.select_touching is set)``
+- **Lasso Selection** `raw.select_area` · changes the document
+  Parameters: `{points: [[x, y], ..] (a loop in stage coordinates, closed automatically; 3..=10000 points, refuse more; self-intersecting loops use the even-odd rule; the Lasso's Polygon mode sends its corners), add?: bool} → {selected, cut, whole: raw shapes the loop crosses that were selected whole because they could not be cut (too much to cut at once, or on a frame a tween draws)}. The Lasso, on every visible, unlocked layer: the parts of raw fills and strokes inside the loop (cut at its edges, per layer) and the objects whose bounding box (all four corners, with no loop edge crossing its interior) lies wholly inside it; fewer than 3 distinct points or zero area behaves like a zero-size marquee`
 - **Merge Shapes** `raw.merge` · changes the document
   Parameters: `{ids?: [..]} the raw shapes (default: the selection) merge again with the raw shapes they touch, in place`
 - **Selection Tool Target** `raw.hit`
@@ -654,7 +708,7 @@ These commands have no menu item: the panels, the stage and the timeline use the
 - **Delete Anchor Points** `raw.delete_points` · changes the document
   Parameters: `{points: [[x, y], ..]} deletes the raw anchors at those positions (as raw.points lists them): every shape that has one is joined across it, so the drawing stays connected; a free end shortens its line; a shape left with nothing is removed; a point where three or more edges meet is kept`
 - **Convert Anchor Points** `raw.convert_points` · changes the document
-  Parameters: `{points: [[x, y], ..], smooth: bool} makes the raw anchors at those positions smooth (their handles in one line) or corners (handles drawn in), in every shape that has them`
+  Parameters: `{points: [[x, y], ..], smooth: bool, handle?: [dx, dy], merge?: bool} makes the raw anchors at those positions smooth (their handles in one line; with handle, mirrored at anchor ± (dx, dy)) or corners (handles drawn in), in every shape that has them, and merges again (unless merge is false); returns {converted, changed, ids (the resulting element ids after any merge), merged}`
 - **Snap Point** `draw.snap`
   Parameters: ``{x, y, snap, moving?: bool} where a point drawn at (x, y) snaps within `snap` stage units, by the snap engine's priority (ADR 0076): an anchor (Snap to Objects), a guide (Snap to Guides), a line or fill edge, the grid (Snap to Grid), a whole pixel (Snap to Pixels); `moving`: the selection is what moves (a Free Transform handle), so it isn't a target; returns {x, y, snapped: {x, y, to: point|guide|line|grid|pixel} | null}``
 - **Replace** `find.replace` · changes the document
@@ -678,21 +732,21 @@ These commands have no menu item: the panels, the stage and the timeline use the
 - **Import Brushes** `brush.preset_import`
   Parameters: `{path} adds the brushes in a brush set file to yours (a name you have already gets a number)`
 - **Move Filter** `filter.move` · changes the document
-  Parameters: ``{from, to} moves the filter at index `from` (0 is the first, applied first) to index `to` in the lists of the selected movie clips, buttons and text; the order changes how they draw``
+  Parameters: ``{from, to, of?: selection|layer|frame (default selection; layer: the filters of the layers selected in the layer list, frame: of their keyframes at the playhead, ADR 0141; with them layer? | layers? and frame? as layer.set_effects takes them)} moves the filter at index `from` (0 is the first, applied first) to index `to` in the lists of the selected movie clips, buttons and text; the order changes how they draw``
 - **Enable Filter** `filter.enable` · changes the document
-  Parameters: `{enabled: bool, index? (default: every filter)} switches a filter on or off; a filter switched off keeps its settings and draws nothing`
+  Parameters: `{enabled: bool, index? (default: every filter), of? (as filter.move)} switches a filter on or off; a filter switched off keeps its settings and draws nothing`
 - **Remove Filter** `filter.remove` · changes the document
-  Parameters: `{index? (default: every filter)} removes a filter from the selected movie clips, buttons and text`
+  Parameters: `{index? (default: every filter), of? (as filter.move)} removes a filter from the selected movie clips, buttons and text`
 - **Copy Filters** `filter.copy`
-  Parameters: `{index? (default: every filter)} copies the filters of the selected movie clip, button or text (one, or all), for Paste Filters`
+  Parameters: `{index? (default: every filter), of? (as filter.move: the first such layer's, or its keyframe's)} copies the filters of the selected movie clip, button or text (one, or all), for Paste Filters`
 - **Paste Filters** `filter.paste` · changes the document
-  Parameters: `{replace? (default false: added after their own)} pastes the copied filters onto the selected movie clips, buttons and text`
+  Parameters: `{replace? (default false: added after their own), of? (as filter.move)} pastes the copied filters onto the selected movie clips, buttons and text`
 - **Filter Presets** `filter.preset_list`
   Parameters: `{} → {presets: your filter presets, each a name and its filters; builtin: the built-in ones (ADR 0099), each with its name, filters and whether you have hidden it}`
 - **Save Filter Preset** `filter.preset_save`
-  Parameters: `{name, filters? (a list as element.set_filters takes; default: the selected object's)} saves a filter preset of your own (kept in your preferences; a name you have already is replaced, after asking; a built-in preset's name is refused)`
+  Parameters: `{name, filters? (a list as element.set_filters takes; default: the selected object's, or with of: layer | frame the layer's or its keyframe's)} saves a filter preset of your own (kept in your preferences; a name you have already is replaced, after asking; a built-in preset's name is refused)`
 - **Apply Filter Preset** `filter.preset_apply` · changes the document
-  Parameters: `{name: one of yours, or a built-in one (Soft Shadow, Hard Shadow, Neon Glow, Outline, Emboss, Engrave, Soft Focus, Greyscale)} gives the selected movie clips, buttons and text the preset's filters, replacing theirs (as Animate does)`
+  Parameters: `{name: one of yours, or a built-in one (Soft Shadow, Hard Shadow, Neon Glow, Outline, Emboss, Engrave, Soft Focus, Greyscale), of? (as filter.move)} gives the selected movie clips, buttons and text the preset's filters, replacing theirs (as Animate does)`
 - **Rename Filter Preset** `filter.preset_rename`
   Parameters: `{name, to} (your own presets; the built-in ones keep their names)`
 - **Delete Filter Preset** `filter.preset_delete`
@@ -718,7 +772,7 @@ These commands have no menu item: the panels, the stage and the timeline use the
 - **Apply Style** `paint.apply_style` · changes the document
   Parameters: `{fill?: bool, stroke?: bool} (default both) gives the selected shapes the fill swatch's paint (shapes with a fill) and the stroke settings (shapes with a line, and drawing objects without one)`
 - **Fill** `paint.set_fill` · changes the document
-  Parameters: ``{type?: solid|linear|radial|bitmap (default: the swatch's), color? (solid, "#rrggbb" or "#rrggbbaa"), stops?: [{offset: 0..1, color: "#rrggbb" | "#rrggbbaa"}, ..] (2 to 15; each stop has its own alpha), spread?: extend|reflect|repeat, linear_rgb?: bool, focal?: -0.98..0.98 (radial), bitmap?: id, selection?: bool (default true)} sets the fill swatch (what new shapes, the Paint Bucket and the Brush pour) and, unless `selection` is false, the fills of the selected shapes. A shape keeping its kind of fill keeps where its gradient or bitmap lies; one changing kind gets it fitted to its bounds. A new gradient starts white to black → {fill: {type, ..}, changed}``
+  Parameters: ``{type?: solid|linear|radial|bitmap (default: solid when `color` is given, else every fill keeps its own kind: the swatch its, each selected shape its, so `stops` alone changes gradients and leaves solid fills as they are), color? (solid, "#rrggbb" or "#rrggbbaa"), stops?: [{offset: 0..1, color: "#rrggbb" | "#rrggbbaa"}, ..] (2 to 15; each stop has its own alpha), spread?: extend|reflect|repeat, linear_rgb?: bool, focal?: -0.98..0.98 (radial), bitmap?: id, selection?: bool (default true)} sets the fill swatch (what new shapes, the Paint Bucket and the Brush pour) and, unless `selection` is false, the fills of the selected shapes. A shape keeping its kind of fill keeps where its gradient or bitmap lies; one changing kind gets it fitted to its bounds. A new gradient starts white to black → {fill: {type, ..}, changed}``
 - **Gradient Transform** `paint.transform_fill` · changes the document
   Parameters: `{element?: id (default: the selected shapes with a gradient or bitmap fill), frame?: [a, b, c, d, e, f] (the fill's frame in the space being edited: the box -1..1 onto a linear gradient's span, a radial gradient's ring or one copy of a bitmap), or changes made in this order: scale_x?, scale_y?, scale? (along the frame's own axes), skew_x?, skew_y? (degrees, along its axes), rotate? (degrees, about its centre), move?: [dx, dy], center?: [x, y]; focal?: -0.98..0.98 (radial)} moves, turns, scales or skews where a gradient or bitmap fill lies, as the Gradient Transform tool (F) does → {changed, frames: [[a, b, c, d, e, f], ..]}`
 - **Lock Fill** `paint.lock_fill`
@@ -792,9 +846,9 @@ These commands have no menu item: the panels, the stage and the timeline use the
 - **Remove Plug-in** `plugin.remove`
   Parameters: `{id, confirm? (when it deletes the plug-in's file from the plug-ins folder)}`
 - **Place Sound** `sound.place` · changes the document
-  Parameters: `{sound, layer?, frame? (a blank keyframe is made there if the frame is empty), sync?: event|start|stop|stream, repeat?, loop?, effect?, envelope?, extend? (lengthen the layer's last span to the sound's length)}`
+  Parameters: `{sound, layer?, frame? (a blank keyframe is made there if the frame is empty), sync?: event|start|stop|stream, repeat?, loop?, in_sec?, out_sec? (as sound.set takes them), effect?, envelope?, extend? (lengthen the layer's last span to the length of one play)}`
 - **Sound Settings** `sound.set` · changes the document
-  Parameters: `{layer?, frame?, sound?: id | null (null takes the sound off), sync?, repeat?, loop?, effect?: none|left_channel|right_channel|fade_left_to_right|fade_right_to_left|fade_in|fade_out|custom (presets shape over the time the sound is heard; custom starts from the effect before), envelope?: [{at (seconds from the sound's start), left (0–1), right (0–1)}…] (1–16 points; makes the effect custom)}`
+  Parameters: `{layer?, frame?, sound?: id | null (null takes the sound off), sync?, repeat?, loop?, in_sec? (the in point: seconds into the sound where each play starts; null = its start), out_sec? (the out point: seconds into the sound where each play ends, after the in point; null = its end), effect?: none|left_channel|right_channel|fade_left_to_right|fade_right_to_left|fade_in|fade_out|custom (presets shape over the time the sound is heard; custom starts from the effect before), envelope?: [{at (seconds from where the sound is first heard), left (0–1), right (0–1)}…] (1–16 points; makes the effect custom)}`
 - **Mute/Unmute Layer** `layer.toggle_mute` · changes the document
   Parameters: `{layer?} (its sounds, and those in the symbols on it, go silent in playback and every export)`
 - **Layer Volume** `layer.set_volume` · changes the document

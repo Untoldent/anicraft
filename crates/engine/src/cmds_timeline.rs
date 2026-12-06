@@ -16,7 +16,7 @@ pub fn specs() -> Vec<CommandSpec> {
         c("timeline.clear_keyframe", "Clear Keyframe", "Insert/Timeline", Some("Shift+F6"), "{layer? | layers?: [..] | all_layers?: true (every layer with a keyframe there, as Shift+F6 with no frame selection), frame?, count?}", true, clear_keyframe),
         c("timeline.move_keyframes", "Move Keyframes", "", None, "{layer? | layers?: [..], from, to?, by, layer_by? (rows down; negative = up)}", true, move_keyframes),
         c("timeline.move_spans", "Move Spans", "", None, "{layer? | layers?: [..], from, to?, by, layer_by? (rows down; negative = up), copy?: true (Alt-drag: the frames stay where they were too)}: the spans starting in from..=to move whole, keeping their lengths and tweens (as dragging a tween span in Animate), replacing what they land on; the frames they leave are empty", true, move_spans),
-        c("timeline.create_motion_tween", "Create Motion Tween", "Insert", None, "{layer?, frame?} (several objects on the key become one graphic symbol; a one-frame span grows to a second)", true, crate::cmds_motion::create),
+        c("timeline.create_motion_tween", "Create Motion Tween", "Insert", None, "{layer?, frame?, kind?: graphic|movie_clip|button (default: graphic)} (raw artwork or bitmaps or groups or several objects on the key become one symbol and report it; a one-frame span grows to a second)", true, crate::cmds_motion::create),
         c("timeline.create_tween", "Create Classic Tween", "Insert", None, "{layer?, frame?, easing? (as timeline.set_easing takes it)}", true, create_tween),
         c("timeline.create_shape_tween", "Create Shape Tween", "Insert", None, "{layer?, frame?, easing? (as timeline.set_easing takes it)}", true, create_shape_tween),
         c("timeline.remove_tween", "Remove Tween", "Insert", None, "{layer?, frame?} (a motion tween leaves its object as it is on the first frame)", true, remove_tween),
@@ -35,6 +35,8 @@ pub fn specs() -> Vec<CommandSpec> {
         c("timeline.goto", "Go to Frame", "", None, "{frame}", false, goto),
         c("timeline.next_frame", "Next Frame", "Control", Some("."), "{} (on the last frame it stays there)", false, |s, _| step(s, 1)),
         c("timeline.prev_frame", "Previous Frame", "Control", Some(","), "{} (on the first frame it stays there)", false, |s, _| step(s, -1)),
+        c("timeline.prev_keyframe", "Previous Keyframe", "Control", Some("Alt+,"), "{layer? | layers?: [..] | all_layers?: true} (the active layer's keyframes unless told otherwise; before the first one it stays there)", false, |s, p| step_keyframe(s, p, false)),
+        c("timeline.next_keyframe", "Next Keyframe", "Control", Some("Alt+."), "{layer? | layers?: [..] | all_layers?: true} (the active layer's keyframes unless told otherwise; after the last one it stays there)", false, |s, p| step_keyframe(s, p, true)),
         c("timeline.first_frame", "Go to First Frame", "Control", Some("Home"), "{}", false, |s, _| {
             s.set_frame(0);
             Ok(json!({"frame": 0}))
@@ -448,6 +450,8 @@ pub(crate) fn insert_keyframe_at(layer: &mut Layer, frame: u32, copy: bool) -> R
     let elements = if copy { evaluate_layer_elements(layer, frame).map(|(_, e)| e.into_owned()) } else { None };
     // On an armature layer a copy keeps the pose the frame shows (tweened between keys).
     let pose = if copy { anicraft_doc::armature::pose_at(layer, frame) } else { None };
+    // And the keyframe's effects as the frame shows them (ADR 0141), so the look doesn't jump.
+    let effects = if copy { layer.effects_at(frame).map(std::borrow::Cow::into_owned) } else { None };
     // Past the end of a motion tween, a copy starts from how its object looks at the end.
     let last_state = match layer.keyframes.iter().rposition(|k| k.start < frame) {
         Some(i) if copy && layer.keyframe_index_at(frame).is_none() => {
@@ -475,6 +479,7 @@ pub(crate) fn insert_keyframe_at(layer: &mut Layer, frame: u32, copy: bool) -> R
             nk.tween = tween;
             nk.motion = motion;
             nk.pose = pose.unwrap_or_default();
+            nk.effects = effects.unwrap_or_default();
             layer.keyframes.insert(i + 1, Arc::new(nk));
         }
         None => {
@@ -487,6 +492,7 @@ pub(crate) fn insert_keyframe_at(layer: &mut Layer, frame: u32, copy: bool) -> R
                     if copy {
                         nk.elements = last_state.unwrap_or_else(|| k.elements.clone());
                         nk.pose = k.pose.clone();
+                        nk.effects = k.effects.clone();
                     }
                     k.duration = frame - k.start;
                 }
@@ -835,6 +841,22 @@ fn step(s: &mut Session, d: i64) -> Result<Value> {
     let f = (now + d).clamp(0, last.max(now));
     s.set_frame(f as u32);
     Ok(json!({"frame": s.frame}))
+}
+
+/// The playhead to the nearest keyframe before or after it on the layers asked for (the active
+/// layer, as the reference app steps; `all_layers` for any layer's). With none that way it stays,
+/// as Next and Previous Frame stop at the ends.
+fn step_keyframe(s: &mut Session, p: &Value, next: bool) -> Result<Value> {
+    let tl = s.timeline();
+    let ids: Vec<LayerId> = if opt_bool(p, "all_layers")?.unwrap_or(false) { tl.layers.iter().map(|l| l.id).collect() } else { target_layers(s, p)? };
+    // Folders hold no keyframes, so they add nothing here.
+    let starts = ids.iter().filter_map(|id| tl.layer(*id)).flat_map(|l| l.keyframes.iter().map(|k| k.start));
+    let cur = s.frame;
+    let chosen = if next { starts.filter(|&f| f > cur).min() } else { starts.filter(|&f| f < cur).max() };
+    if let Some(f) = chosen {
+        s.set_frame(f);
+    }
+    Ok(json!({"frame": s.frame, "moved": chosen.is_some()}))
 }
 
 pub(crate) fn new_layer(s: &mut Session, p: &Value) -> Result<Value> {

@@ -7,7 +7,11 @@
 //! in Animate) and is one undo step. A filter at an index acts where an object has one; the
 //! command fails only when it acts nowhere. Copied filters and presets live in the session,
 //! outside the document and its undo history.
+//!
+//! With `of: layer | frame` the same commands act on the filters of the layers selected in the
+//! layer list, or of their keyframes at the playhead (ADR 0141), in place of the selection's.
 
+use crate::cmds_effects::Scope;
 use crate::filter_library::{FilterLibrary, MAX_FILE_BYTES, MAX_FILTERS, MAX_PRESETS, builtins};
 use crate::params::*;
 use crate::{CommandSpec, EngineError, Result, Session};
@@ -17,14 +21,14 @@ use serde_json::{Value, json};
 pub fn specs() -> Vec<CommandSpec> {
     let c = |id, label, params, mutates, run| CommandSpec { id, label, menu: "", shortcut: None, params, mutates, run };
     vec![
-        c("filter.move", "Move Filter", "{from, to} moves the filter at index `from` (0 is the first, applied first) to index `to` in the lists of the selected movie clips, buttons and text; the order changes how they draw", true, (|s, p| s.each_layer(false, |s| move_filter(s, p))) as crate::RunFn),
-        c("filter.enable", "Enable Filter", "{enabled: bool, index? (default: every filter)} switches a filter on or off; a filter switched off keeps its settings and draws nothing", true, |s, p| s.each_layer(false, |s| enable(s, p))),
-        c("filter.remove", "Remove Filter", "{index? (default: every filter)} removes a filter from the selected movie clips, buttons and text", true, |s, p| s.each_layer(false, |s| remove(s, p))),
-        c("filter.copy", "Copy Filters", "{index? (default: every filter)} copies the filters of the selected movie clip, button or text (one, or all), for Paste Filters", false, copy),
-        c("filter.paste", "Paste Filters", "{replace? (default false: added after their own)} pastes the copied filters onto the selected movie clips, buttons and text", true, |s, p| s.each_layer(false, |s| paste(s, p))),
+        c("filter.move", "Move Filter", "{from, to, of?: selection|layer|frame (default selection; layer: the filters of the layers selected in the layer list, frame: of their keyframes at the playhead, ADR 0141; with them layer? | layers? and frame? as layer.set_effects takes them)} moves the filter at index `from` (0 is the first, applied first) to index `to` in the lists of the selected movie clips, buttons and text; the order changes how they draw", true, (|s, p| scoped(s, p, move_filter)) as crate::RunFn),
+        c("filter.enable", "Enable Filter", "{enabled: bool, index? (default: every filter), of? (as filter.move)} switches a filter on or off; a filter switched off keeps its settings and draws nothing", true, |s, p| scoped(s, p, enable)),
+        c("filter.remove", "Remove Filter", "{index? (default: every filter), of? (as filter.move)} removes a filter from the selected movie clips, buttons and text", true, |s, p| scoped(s, p, remove)),
+        c("filter.copy", "Copy Filters", "{index? (default: every filter), of? (as filter.move: the first such layer's, or its keyframe's)} copies the filters of the selected movie clip, button or text (one, or all), for Paste Filters", false, copy),
+        c("filter.paste", "Paste Filters", "{replace? (default false: added after their own), of? (as filter.move)} pastes the copied filters onto the selected movie clips, buttons and text", true, |s, p| scoped(s, p, paste)),
         c("filter.preset_list", "Filter Presets", "{} → {presets: your filter presets, each a name and its filters; builtin: the built-in ones (ADR 0099), each with its name, filters and whether you have hidden it}", false, preset_list),
-        c("filter.preset_save", "Save Filter Preset", "{name, filters? (a list as element.set_filters takes; default: the selected object's)} saves a filter preset of your own (kept in your preferences; a name you have already is replaced, after asking; a built-in preset's name is refused)", false, preset_save),
-        c("filter.preset_apply", "Apply Filter Preset", "{name: one of yours, or a built-in one (Soft Shadow, Hard Shadow, Neon Glow, Outline, Emboss, Engrave, Soft Focus, Greyscale)} gives the selected movie clips, buttons and text the preset's filters, replacing theirs (as Animate does)", true, |s, p| s.each_layer(false, |s| preset_apply(s, p))),
+        c("filter.preset_save", "Save Filter Preset", "{name, filters? (a list as element.set_filters takes; default: the selected object's, or with of: layer | frame the layer's or its keyframe's)} saves a filter preset of your own (kept in your preferences; a name you have already is replaced, after asking; a built-in preset's name is refused)", false, preset_save),
+        c("filter.preset_apply", "Apply Filter Preset", "{name: one of yours, or a built-in one (Soft Shadow, Hard Shadow, Neon Glow, Outline, Emboss, Engrave, Soft Focus, Greyscale), of? (as filter.move)} gives the selected movie clips, buttons and text the preset's filters, replacing theirs (as Animate does)", true, |s, p| scoped(s, p, preset_apply)),
         c("filter.preset_rename", "Rename Filter Preset", "{name, to} (your own presets; the built-in ones keep their names)", false, preset_rename),
         c("filter.preset_delete", "Delete Filter Preset", "{name} deletes a filter preset of yours (asks first: it can't be undone; artwork that used it keeps its filters). Built-in presets can't be deleted, only hidden (filter.preset_hide)", false, preset_delete),
         c("filter.preset_hide", "Hide Built-in Filter Preset", "{name, hidden? (default true; false shows it again)} hides a built-in filter preset from the presets menu, or shows it again (kept in your preferences; a hidden preset still applies by name)", false, preset_hide),
@@ -67,10 +71,19 @@ pub(crate) fn parse_list(list: Option<&Value>) -> Result<Vec<FilterEntry>> {
 /// What to select for a filter command.
 const SELECT: &str = "select a movie clip or button instance, or text";
 
+/// Runs a filter command on the selection, layer by layer (ADR 0044), or once on the layers'
+/// or keyframes' own lists when `of` says so (ADR 0141).
+fn scoped(s: &mut Session, p: &Value, run: fn(&mut Session, &Value) -> Result<Value>) -> Result<Value> {
+    if Scope::of(p)?.is_some() { run(s, p) } else { s.each_layer(false, |s| run(s, p)) }
+}
+
 /// Runs `edit` on the filter list of each selected movie clip, button and text (ADR 0099);
 /// `edit` says whether it changed that list. Fails when nothing selected takes filters, or
 /// none changed (`nothing` says why).
-fn edit_lists(s: &mut Session, nothing: &str, mut edit: impl FnMut(&mut Vec<FilterEntry>) -> bool) -> Result<usize> {
+fn edit_lists(s: &mut Session, p: &Value, nothing: &str, mut edit: impl FnMut(&mut Vec<FilterEntry>) -> bool) -> Result<usize> {
+    if let Some(scope) = Scope::of(p)? {
+        return crate::cmds_effects::edit_filters(s, p, scope, nothing, edit);
+    }
     let kinds: std::collections::HashMap<SymbolId, SymbolKind> = s.doc.library.iter().map(|x| (x.id, x.kind)).collect();
     let (mut set, mut clips, mut graphics) = (0, 0, 0);
     for e in s.selected_props_mut()? {
@@ -108,7 +121,7 @@ fn edit_lists(s: &mut Session, nothing: &str, mut edit: impl FnMut(&mut Vec<Filt
 /// Filters for the selected movie clip and button instances and text (as Animate offers them).
 pub(crate) fn set_filters(s: &mut Session, p: &Value) -> Result<Value> {
     let filters = parse_list(p.get("filters"))?;
-    let set = edit_lists(s, "", |f| {
+    let set = edit_lists(s, &json!({}), "", |f| {
         f.clone_from(&filters);
         true
     })?;
@@ -129,7 +142,7 @@ fn no_filter(i: usize) -> String {
 
 fn move_filter(s: &mut Session, p: &Value) -> Result<Value> {
     let (from, to) = (index_req(p, "from")?, index_req(p, "to")?);
-    let set = edit_lists(s, &no_filter(from), |f| {
+    let set = edit_lists(s, p, &no_filter(from), |f| {
         if from >= f.len() {
             return false;
         }
@@ -148,7 +161,7 @@ fn enable(s: &mut Session, p: &Value) -> Result<Value> {
     let on = opt_bool(p, "enabled")?.ok_or_else(|| EngineError::Param("param 'enabled' is required (true or false)".into()))?;
     let at = index(p, "index")?;
     let nothing = at.map_or_else(|| "the selection has no filters".to_string(), no_filter);
-    let set = edit_lists(s, &nothing, |f| match at {
+    let set = edit_lists(s, p, &nothing, |f| match at {
         Some(i) => f.get_mut(i).map(|e| e.enabled = on).is_some(),
         None => {
             f.iter_mut().for_each(|e| e.enabled = on);
@@ -161,7 +174,7 @@ fn enable(s: &mut Session, p: &Value) -> Result<Value> {
 fn remove(s: &mut Session, p: &Value) -> Result<Value> {
     let at = index(p, "index")?;
     let nothing = at.map_or_else(|| "the selection has no filters".to_string(), no_filter);
-    let set = edit_lists(s, &nothing, |f| match at {
+    let set = edit_lists(s, p, &nothing, |f| match at {
         Some(i) if i < f.len() => {
             f.remove(i);
             true
@@ -188,8 +201,16 @@ fn selected_list(s: &Session) -> Result<Vec<FilterEntry>> {
         .ok_or_else(|| EngineError::State(SELECT.into()))
 }
 
+/// The list a command reads: the selection's, or with `of` the first layer's or keyframe's.
+fn read_list(s: &mut Session, p: &Value) -> Result<Vec<FilterEntry>> {
+    match Scope::of(p)? {
+        Some(scope) => crate::cmds_effects::filters_of(s, p, scope),
+        None => selected_list(s),
+    }
+}
+
 fn copy(s: &mut Session, p: &Value) -> Result<Value> {
-    let list = selected_list(s)?;
+    let list = read_list(s, p)?;
     let chosen = match index(p, "index")? {
         Some(i) => vec![list.get(i).cloned().ok_or_else(|| EngineError::Param(no_filter(i)))?],
         None if list.is_empty() => return Err(EngineError::State("the selection has no filters to copy".into())),
@@ -201,9 +222,9 @@ fn copy(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// `add` after each list (or in place of it with `replace`), refused past [`MAX_FILTERS`].
-fn put(s: &mut Session, add: &[FilterEntry], replace: bool) -> Result<usize> {
+fn put(s: &mut Session, p: &Value, add: &[FilterEntry], replace: bool) -> Result<usize> {
     let mut full = false;
-    let set = edit_lists(s, "", |f| {
+    let set = edit_lists(s, p, "", |f| {
         if replace {
             *f = add.to_vec();
             return true;
@@ -224,7 +245,7 @@ fn put(s: &mut Session, add: &[FilterEntry], replace: bool) -> Result<usize> {
 fn paste(s: &mut Session, p: &Value) -> Result<Value> {
     let add = s.filter_clipboard.clone().ok_or_else(|| EngineError::State("no filters are copied yet (Copy Filters first)".into()))?;
     let replace = opt_bool(p, "replace")?.unwrap_or(false);
-    let set = put(s, &add, replace)?;
+    let set = put(s, p, &add, replace)?;
     Ok(json!({"pasted": add.len(), "set": set}))
 }
 
@@ -254,7 +275,7 @@ fn preset_hide(s: &mut Session, p: &Value) -> Result<Value> {
 fn preset_save(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_req(p, "name")?;
     let filters = match p.get("filters") {
-        None | Some(Value::Null) => selected_list(s)?,
+        None | Some(Value::Null) => read_list(s, p)?,
         list => parse_list(list)?,
     };
     let (name, replaced) = s.filter_presets.save(name, &filters)?;
@@ -264,7 +285,7 @@ fn preset_save(s: &mut Session, p: &Value) -> Result<Value> {
 fn preset_apply(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_req(p, "name")?;
     let preset = s.filter_presets.resolve(name).ok_or_else(|| EngineError::Param(format!("there is no filter preset named '{}'", name.chars().take(64).collect::<String>())))?;
-    let set = put(s, &preset.filters, true)?;
+    let set = put(s, p, &preset.filters, true)?;
     Ok(json!({"name": preset.name, "filters": preset.filters.len(), "set": set}))
 }
 

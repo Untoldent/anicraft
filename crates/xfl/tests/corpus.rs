@@ -70,7 +70,6 @@ const REPORTS: &[(&str, &[(&str, usize)])] = &[
         "sounds",
         &[
             ("missing sound files", 1),
-            ("sound in and out points (played whole)", 1),
             ("sounds in formats AniCraft can't decode", 2),
             ("unknown sound effects (played without)", 1),
         ],
@@ -260,7 +259,7 @@ fn colour_effects_come_across_in_every_style() {
 fn tweens_keep_their_kinds_eases_and_hints() {
     let (doc, _) = import("tweens");
     let t = |l: usize| doc.timeline(0).layers[l].keyframes[0].tween.clone().expect("a tween");
-    assert_eq!((t(0).kind, t(0).easing), (TweenKind::Classic, Easing::Classic(-100.0)));
+    assert_eq!((t(0).kind, t(0).easing), (TweenKind::Classic, Easing::Classic(100.0)));
     assert_eq!(t(1).easing, Easing::CubicBezier(0.7, 0.0, 0.3, 1.0), "a one-segment custom ease is a cubic Bézier");
     // Per-property custom eases (ADR 0081): position's of three segments, exactly, overshooting
     // and settling; scale's of one; the rest linear.
@@ -277,7 +276,7 @@ fn tweens_keep_their_kinds_eases_and_hints() {
     let el = anicraft_doc::evaluate_layer_elements(&doc.timeline(0).layers[5], 6).unwrap().1[0].clone();
     let m = el.transform.decompose();
     assert!(m.tx > 180.0 && (m.sx - (1.0 + 0.5 * Easing::CubicBezier(0.8, 0.0, 0.9, 0.5).apply(0.5))).abs() < 1e-3, "{m:?}");
-    assert_eq!((t(3).kind, t(3).easing), (TweenKind::Shape, Easing::Classic(50.0)));
+    assert_eq!((t(3).kind, t(3).easing), (TweenKind::Shape, Easing::Classic(-50.0)));
     let hints = &doc.timeline(0).layers[3].keyframes[0].hints;
     assert_eq!(hints.len(), 1);
     assert!(hints[0].start.distance(anicraft_geom::Vec2::new(20.0, 120.0)) < 0.01 && hints[0].end.distance(anicraft_geom::Vec2::new(270.0, 115.0)) < 0.01, "{hints:?}");
@@ -402,15 +401,23 @@ fn sounds_come_across_with_their_sync_repeats_and_effects() {
             // An effect AniCraft doesn't know plays without one (reported).
             (16, Some((beep, SoundSync::Event, 1, SoundEffect::None))),
             (18, Some((beep, SoundSync::Stop, 1, SoundEffect::None))),
-            // In and out points are reported; the sound plays whole.
+            // Its in and out points are read below.
             (20, Some((beep, SoundSync::Event, 1, SoundEffect::None))),
             // IMA ADPCM WAV is now decoded by craft-audio.
             (22, Some((voice, SoundSync::Event, 1, SoundEffect::None))),
         ]
     );
-    // The soundtrack hears them: the stream across the movie and the beeps where they start.
+    // In and out points (ADR 0140) are samples at 44.1 kHz whatever the sound's rate: 441 and
+    // 8820 are 0.01 s and 0.2 s, frames 110 and 2205 of a sound at 11025 Hz. The other frames
+    // play their sounds whole.
+    let points = |at: u32| doc.timeline(0).layers[1].keyframes.iter().find(|k| k.start == at).and_then(|k| k.sound.as_ref()).map(|s| (s.in_frames, s.out_frames));
+    assert_eq!((points(20), points(0)), (Some((110, Some(2205))), Some((0, None))));
+    // The soundtrack hears them: the stream across the movie and the beeps where they start,
+    // the trimmed one for 0.19 s.
     let voices = anicraft_doc::sound::voices(&doc, 44_100);
     assert!(voices.len() >= 6, "{}", voices.len());
+    let trimmed: Vec<u64> = voices.iter().filter(|v| v.first == 110).map(|v| v.end - v.at).collect();
+    assert_eq!(trimmed, [8380], "(2205 - 110) frames at 11025 Hz, in output frames");
 }
 
 /// ADR 0086: a Screen Video comes across as a still of its first frame, which its instance

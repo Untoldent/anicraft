@@ -34,11 +34,11 @@ through the failed renderer can itself fail, before the existing close-and-reope
 * Start the same executable with the CPU stage, preferring alternative window APIs. It waits for
   the original process to exit before entering startup. Allow one replacement per process chain.
   The original exits without unwinding the failed graphics stack.
-* Use the installed launch profile and its validated root. The replacement goes through normal
-  launch validation. Nightly uses the Launcher's selector/root pair, or the existing wrapper form
-  when forwarding run options. Keep the run's language, scale, theme, screenshot settings and
-  Stable control port. Only repeat safe view requests from `--open`. The Test Movie demo can
-  reopen when no recovery copy is waiting. Place all saved paths after the argument delimiter.
+* Use the installed launch profile and its validated root. Nightly replacements go through normal
+  `craft-nightly` validation using the shared Launcher arguments. Keep the run's language, scale,
+  theme, screenshot settings and Stable control port. Only repeat safe view requests from
+  `--open`. The Test Movie demo can reopen when no recovery copy is waiting. Place saved paths
+  after the application delimiter, which stays in place after the bootstrap parses its own.
 * Finish the original Nightly session before exit, even when spawning the replacement fails.
   Keep any previous interruption that the window has yet to show. The replacement takes the
   profile lease and starts its own session as usual.

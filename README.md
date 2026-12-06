@@ -228,7 +228,7 @@ Agent and contributor rules (clean room, the asset policy, no panics in shipped 
 [`docs/requirements.md`](docs/requirements.md) has the scope, [`docs/architecture.md`](docs/architecture.md) the design,
 [`docs/product-principles.md`](docs/product-principles.md) the design and user experience principles,
 [`docs/accessibility.md`](docs/accessibility.md) keyboard, screen-reader, high-contrast and scaling support, and
-[`docs/development.md`](docs/development.md) the setup, testing and build hygiene. Every bundled asset is listed
+[`docs/development.md`](docs/development.md) the setup, testing, [test corpora and how to contribute files to them](docs/development.md#test-corpora), and build hygiene. Every bundled asset is listed
 with its licence in [`ATTRIBUTION.md`](ATTRIBUTION.md).
 
 ## Downloads
@@ -268,6 +268,9 @@ RISC-V (riscv64) packages are `anicraft-<ver>-linux-riscv64.deb`,
 `anicraft-<ver>-linux-riscv64.rpm`, and `anicraft-<ver>-linux-riscv64.tar.gz`.
 
 ### FreeBSD
+
+Prebuilt FreeBSD archives require FreeBSD 15.1 or later. They are built against
+FreeBSD 15.1-STABLE; older FreeBSD releases are not supported by these binaries.
 
 | Build | File |
 |---|---|

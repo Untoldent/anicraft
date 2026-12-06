@@ -123,7 +123,7 @@ mod tests {
         let good = open(&fla()).unwrap();
         for by in [54, 1, 46, 60_000] {
             let z = overstated(by);
-            assert!(crate::zip::Archive::open(&z).is_err(), "+{by}: the shared reader refuses it (drop this module once it doesn't)");
+            assert!(crate::zip::Archive::open(&z).is_ok(), "+{by}: the shared reader reads it since craft-libs#1986 (this module goes in its own change)");
             let doc = open(&z).unwrap_or_else(|e| panic!("+{by}: {e}"));
             assert!(doc == good, "+{by}: the same document");
             assert_eq!((doc.stage.width, doc.stage.height), (320, 240));

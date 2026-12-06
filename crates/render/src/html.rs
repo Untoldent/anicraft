@@ -189,7 +189,11 @@ fn exact_color(c: Rgba) -> Value {
 /// An item's filters, on a symbol instance or on text (ADR 0099): `fx` the list, `fm` how far
 /// they reach together (stage pixels); filters switched off are left out (ADR 0091).
 fn filters_json(filters: &[anicraft_doc::FilterEntry], item: &mut Map<String, Value>) {
-    let on = anicraft_doc::active_filters(filters);
+    active_filters_json(&anicraft_doc::active_filters(filters), item);
+}
+
+/// [`filters_json`] for filters already picked out as the ones that draw (a layer's, ADR 0141).
+fn active_filters_json(on: &[anicraft_doc::Filter], item: &mut Map<String, Value>) {
     if !on.is_empty() {
         item.insert("fx".into(), Value::Array(on.iter().map(filter_json).collect()));
         item.insert("fm".into(), exact(on.iter().map(anicraft_doc::Filter::margin).sum::<f32>()));
@@ -849,11 +853,22 @@ impl<'a> Bake<'a> {
                 if layer.sound_gain() != 1.0 {
                     entry.insert("sg".into(), num(layer.sound_gain(), 10_000.0));
                 }
-                // The layer's opacity (its own times its folders'; ADR 0111): the page fades
-                // the layer as one group. Mask artwork ignores it.
-                let fade = tl.layer_opacity(index);
-                if fade < 1.0 - 1e-4 && layer.kind != LayerKind::Mask {
-                    entry.insert("o".into(), num(fade, 10_000.0));
+                // The layer's opacity (its own times its folders'; ADR 0111) and its effects
+                // with the keyframe's (ADR 0141), as the evaluator puts them together: the
+                // page draws the layer as one group with this fade (`o`), blend mode (`bl`)
+                // and filters (`fx`, `fm`), and colours its items by `lc`. Mask artwork
+                // ignores them all.
+                let look = if layer.kind == LayerKind::Mask { anicraft_doc::LayerLook::PLAIN } else { tl.layer_look(index, f) };
+                let grouped = look.grouped();
+                if look.alpha < 1.0 - 1e-4 {
+                    entry.insert("o".into(), exact(look.alpha));
+                }
+                if !look.blend.is_normal() {
+                    entry.insert("bl".into(), json!(look.blend.key()));
+                }
+                active_filters_json(&look.filters, &mut entry);
+                if let Some(c) = effect(&look.color) {
+                    entry.insert("lc".into(), c);
                 }
                 if layer.kind == LayerKind::Mask {
                     entry.insert("mk".into(), json!(slots.get(&layer.id.0).copied().unwrap_or(0)));
@@ -879,9 +894,15 @@ impl<'a> Bake<'a> {
                         self.element(el, layer, f, start, &mut items);
                     }
                 }
-                // (A faded layer with elements stays, drawing or not: it is a group in the
-                // evaluator's list, and the page's groups are numbered the same.)
-                if items.is_empty() && layer.kind != LayerKind::Mask && !(any && entry.contains_key("o")) {
+                // (A layer drawn as a group stays when it has elements, drawing or not: it is
+                // a group in the evaluator's list, and the page's groups are numbered the same.
+                // With no elements it is no group there, so its group keys go.)
+                if !any {
+                    for k in ["o", "bl", "fx", "fm"] {
+                        entry.remove(k);
+                    }
+                }
+                if items.is_empty() && layer.kind != LayerKind::Mask && !(any && grouped) {
                     continue;
                 }
                 entry.insert("e".into(), Value::Array(items));
@@ -944,8 +965,10 @@ impl<'a> Bake<'a> {
                         SoundSync::Stop => "stop",
                         SoundSync::Stream => "stream",
                     };
-                    // [sound, sync, repeat, loop, span, gain?, envelope?]: the layer's volume,
-                    // and the effect's points ([seconds, left, right]) over the time it is heard.
+                    // [sound, sync, repeat, loop, span, gain?, envelope?, part?]: the layer's
+                    // volume, the effect's points ([seconds, left, right]) over the time it is
+                    // heard, and the part of the sound it plays when that isn't all of it
+                    // ([in, out, offset into the first play], seconds; ADR 0140).
                     let mut entry = vec![json!(i), json!(sync), json!(fs.repeat.max(1)), json!(fs.looping), json!(k.duration.max(1))];
                     let env: Vec<Value> = match self.doc.sound(fs.sound) {
                         Some(s) if !fs.effect.is_none() => {
@@ -954,13 +977,20 @@ impl<'a> Bake<'a> {
                         }
                         _ => Vec::new(),
                     };
+                    let part = self.doc.sound(fs.sound).filter(|s| !fs.is_whole(s.frames)).map(|s| {
+                        let rate = f64::from(s.rate.max(1));
+                        let (first, len) = fs.window(s.frames);
+                        // To the sample: a rounded time could play one frame past the out point.
+                        json!([first as f64 / rate, (first + len) as f64 / rate, fs.offset(s.frames) as f64 / rate])
+                    });
                     let gain = tl.layers.get(index).map_or(1.0, |l| l.sound_gain());
-                    if gain != 1.0 || !env.is_empty() {
+                    if gain != 1.0 || !env.is_empty() || part.is_some() {
                         entry.push(num(gain, 10_000.0));
                     }
-                    if !env.is_empty() {
-                        entry.push(Value::Array(env));
+                    if !env.is_empty() || part.is_some() {
+                        entry.push(if env.is_empty() { Value::Null } else { Value::Array(env) });
                     }
+                    entry.extend(part);
                     snd.push(Value::Array(entry));
                 }
             }

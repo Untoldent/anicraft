@@ -17,7 +17,7 @@ pub enum VoiceKind {
 }
 
 /// One sound placed in time, in output frames. The sound starts at `at` and repeats (wrapping
-/// to its first sample) until `end`.
+/// to the first sample of the part it plays) until `end`.
 #[derive(Clone, Debug)]
 pub struct Voice {
     pub pcm: Arc<Pcm>,
@@ -33,6 +33,14 @@ pub struct Voice {
     pub skip: u64,
     /// Volume over the sound's time, per channel; `None` is full volume.
     pub envelope: Option<Arc<Envelope>>,
+    /// The part of the sound it plays and repeats, in the sound's own frames: `first` and the
+    /// `frames` after it (a sound's in and out points, ADR 0140). Kept inside the sound by
+    /// [`Voice::window`]; `u64::MAX` frames is "to the end".
+    pub first: u64,
+    pub frames: u64,
+    /// Frames of that part already gone by when the voice starts (a repeating sound cut in
+    /// two carries on from here). Unlike `skip` it does not move the envelope.
+    pub lead: u64,
 }
 
 /// One point of an [`Envelope`]: a position in output frames from the sound's start (repeats
@@ -112,14 +120,25 @@ pub fn lerp(a: f32, b: f32, x: f64) -> f32 {
 impl Voice {
     /// A voice at full volume, heard from the sound's first sample.
     pub fn new(pcm: Arc<Pcm>, kind: VoiceKind, at: u64, end: u64) -> Voice {
-        Voice { pcm, kind, at, end, gain: 1.0, skip: 0, envelope: None }
+        Voice { pcm, kind, at, end, gain: 1.0, skip: 0, envelope: None, first: 0, frames: u64::MAX, lead: 0 }
+    }
+
+    /// The part of the sound it plays: its first frame and its length, inside the sound.
+    pub fn window(&self) -> (usize, usize) {
+        let total = self.pcm.frames();
+        let first = usize::try_from(self.first).map_or(total, |f| f.min(total));
+        (first, usize::try_from(self.frames).map_or(total - first, |n| n.min(total - first)))
+    }
+
+    /// Output frames that `frames` frames of a sound at `from` Hz last at `rate` (rounded up).
+    pub fn frames_at(frames: u64, from: u32, rate: u32) -> u64 {
+        let n = u128::from(frames) * u128::from(rate);
+        u64::try_from(n.div_ceil(u128::from(from.max(1)))).unwrap_or(u64::MAX)
     }
 
     /// Output frames one play of `pcm` lasts at `rate` (rounded up).
     pub fn play_frames(pcm: &Pcm, rate: u32) -> u64 {
-        let n = pcm.frames() as u128 * u128::from(rate);
-        let d = u128::from(pcm.rate.max(1));
-        u64::try_from(n.div_ceil(d)).unwrap_or(u64::MAX)
+        Voice::frames_at(pcm.frames() as u64, pcm.rate, rate)
     }
 }
 
@@ -146,7 +165,7 @@ pub fn mix(voices: &[Voice], rate: u32, opts: MixOptions, start: u64, out: &mut 
             continue;
         }
         let (a, b) = (v.at.max(start), v.end.min(stop));
-        let len = v.pcm.frames();
+        let (first, len) = v.window();
         if a >= b || len == 0 {
             continue;
         }
@@ -165,9 +184,9 @@ pub fn mix(voices: &[Voice], rate: u32, opts: MixOptions, start: u64, out: &mut 
         }
         let gain_at = |k: usize| gains.get(k).map_or((g, g), |&(l, r)| (l * g, r * g));
         if v.pcm.rate == rate {
-            let mut i = (pos % len as u64) as usize;
+            let mut i = ((pos % len as u64 + v.lead % len as u64) % len as u64) as usize;
             for (k, [x, y]) in dst.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-                let (l, r) = v.pcm.frame(i);
+                let (l, r) = v.pcm.frame(first + i);
                 let (gl, gr) = gain_at(k);
                 *x += l * gl;
                 *y += r * gr;
@@ -177,11 +196,12 @@ pub fn mix(voices: &[Voice], rate: u32, opts: MixOptions, start: u64, out: &mut 
                 }
             }
         } else {
-            let looping = (v.end - v.at).saturating_add(v.skip) > Voice::play_frames(&v.pcm, rate);
+            let lead = v.lead % len as u64;
+            let looping = (v.end - v.at).saturating_add(v.skip) > Voice::frames_at(len as u64 - lead, v.pcm.rate, rate);
             let step = f64::from(v.pcm.rate) / f64::from(rate.max(1));
             for (k, [x, y]) in dst.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-                let t = pos.saturating_add(k as u64) as f64 * step;
-                let (l, r) = interpolate(&v.pcm, t, looping);
+                let t = pos.saturating_add(k as u64) as f64 * step + lead as f64;
+                let (l, r) = interpolate(&v.pcm, first, len, t, looping);
                 let (gl, gr) = gain_at(k);
                 *x += l * gl;
                 *y += r * gr;
@@ -190,16 +210,16 @@ pub fn mix(voices: &[Voice], rate: u32, opts: MixOptions, start: u64, out: &mut 
     }
 }
 
-/// The sound at fractional frame `t`, from its four neighbours; outside the sound is silence
-/// unless it loops.
-fn interpolate(p: &Pcm, t: f64, looping: bool) -> (f32, f32) {
-    let len = p.frames() as i64;
+/// The part of the sound (`len` frames from `first`) at fractional frame `t` of it, from its
+/// four neighbours; outside the part is silence unless it loops.
+fn interpolate(p: &Pcm, first: usize, len: usize, t: f64, looping: bool) -> (f32, f32) {
+    let len = len as i64;
     let tf = t.floor();
     let x = (t - tf) as f32;
     let i = tf as i64;
     let get = |j: i64| {
         let j = if looping { j.rem_euclid(len.max(1)) } else { j };
-        if (0..len).contains(&j) { p.frame(j as usize) } else { (0.0, 0.0) }
+        if (0..len).contains(&j) { p.frame(first + j as usize) } else { (0.0, 0.0) }
     };
     // Saturating: a hostile skip can put `t` at the end of the `i64` range.
     let (y0, y1, y2, y3) = (get(i.saturating_sub(1)), get(i), get(i.saturating_add(1)), get(i.saturating_add(2)));
@@ -315,6 +335,38 @@ mod tests {
         let out = render(&[voice(&a, VoiceKind::Event, 1, 8)], 8000, MixOptions::default(), 0, 9);
         let left: Vec<f32> = out.iter().step_by(2).copied().collect();
         assert_eq!(left, vec![0.0, 0.1, 0.2, 0.3, 0.1, 0.2, 0.3, 0.1, 0.0]);
+    }
+
+    #[test]
+    fn a_voice_plays_and_repeats_only_its_part_of_the_sound() {
+        let a = pcm(8000, 1, &[0.1, 0.2, 0.3, 0.4, 0.5, 0.6]);
+        let left = |v: &Voice, rate: u32, n: usize| -> Vec<f32> { render(std::slice::from_ref(v), rate, MixOptions::default(), 0, n).into_iter().step_by(2).collect() };
+        // Frames 1..4 of the sound, round and round; the frames outside are never heard.
+        let mut v = voice(&a, VoiceKind::Event, 0, 7);
+        (v.first, v.frames) = (1, 3);
+        assert_eq!(left(&v, 8000, 8), vec![0.2, 0.3, 0.4, 0.2, 0.3, 0.4, 0.2, 0.0]);
+        // A lead starts inside the part and wraps to the part's start, not the sound's.
+        v.lead = 2;
+        assert_eq!(left(&v, 8000, 4), vec![0.4, 0.2, 0.3, 0.4]);
+        // The envelope counts from where the voice starts, not from the lead.
+        v.envelope = env(&[(0, 1.0, 1.0), (2, 0.0, 0.0)]);
+        assert_eq!(left(&v, 8000, 3), vec![0.4, 0.2 * 0.5, 0.0]);
+        v.envelope = None;
+        // Resampled, one play ends at the part's end: the frame after it is not blended in.
+        let b = pcm(4000, 1, &[0.5, 0.5, 0.5, 0.5, -0.9, -0.9]);
+        let mut w = voice(&b, VoiceKind::Event, 0, 8);
+        w.frames = 4;
+        assert!(left(&w, 8000, 8).iter().all(|s| (0.0..=0.6).contains(s)), "{:?}", left(&w, 8000, 8));
+        // A part past the sound's end, or of no length, is silence and never indexes outside it.
+        for (first, frames, lead) in [(6, 3, 0), (99, u64::MAX, 7), (2, 0, 5), (u64::MAX, u64::MAX, u64::MAX)] {
+            let mut z = voice(&a, VoiceKind::Event, 0, 8);
+            (z.first, z.frames, z.lead) = (first, frames, lead);
+            assert!(left(&z, 8000, 8).iter().all(|s| *s == 0.0));
+            assert!(left(&z, 11_025, 8).iter().all(|s| *s == 0.0));
+        }
+        let mut z = voice(&a, VoiceKind::Event, 0, 3);
+        (z.first, z.frames, z.lead) = (4, u64::MAX, u64::MAX);
+        assert!(left(&z, 8000, 3).iter().all(|s| *s == 0.5 || *s == 0.6), "a part running past the end stops at it");
     }
 
     #[test]

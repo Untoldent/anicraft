@@ -117,8 +117,7 @@ These come across, but look a little different from Animate, and the report coun
 * Sounds in formats AniCraft doesn't decode (AIFF, compressed WAV such as ADPCM, FLAC, AAC);
   convert them to WAV, Ogg or MP3 and import them again (**File › Import › Import to
   Library**).
-* Sound in and out points (the sounds play whole), and sound effect names AniCraft doesn't know
-  (played without an effect).
+* Sound effect names AniCraft doesn't know (played without an effect).
 * **Video playback.** Videos other than Screen Video (Sorenson H.263, On2 VP6, H.264, linked
   MPEG-4 files) are named in the report, not shown; their instances are left out.
 * Frame comments, and linkage classes on bitmaps and sounds.
@@ -176,6 +175,31 @@ any other Animate file, untitled, so saving asks for a new `.anicraft` name.
 * A document that opens without a stage colour gets Animate's default, white.
 * A document you double-click, or open with **Open With**, that can't be opened says why in the
   status bar.
+
+## Lottie animations
+
+AniCraft also opens **Lottie** animations, the JSON files many web and app animations are
+shipped as, and **dotLottie** (`.lottie`) archives. Choose **File › Open…** and pick the `.json`
+or `.lottie` file. As with an Animate file, it opens as a new document with no AniCraft file
+yet, so Save asks for an `.anicraft` name and the original is never overwritten.
+
+What you get is something you can keep editing, not a picture of each frame:
+
+* the animation's size and frame rate become the stage's, and its length the timeline's;
+* each Lottie layer becomes a layer, in the same order and with the same name, shown only on
+  the frames it was shown on;
+* shapes, groups, solid colours, strokes and gradient fills become artwork you can select and
+  change;
+* a layer that moves, turns, grows or fades becomes a graphic symbol with a **motion tween**,
+  keyed where the Lottie file was keyed and keeping each key's ease, so you can retime it in the
+  Motion Editor (see [Tweens](tweens.md));
+* a precomposition becomes a graphic symbol with its own timeline.
+
+Some Lottie features have no counterpart yet. Paths that change shape over time, track mattes,
+images, text, trim paths, repeaters, expressions and effects are not carried over; the status
+bar and the command's report name each one and how many there were, so you know what to redo.
+A layer that follows another (parenting) arrives already in place, but not linked as a parent
+layer.
 
 ## Tips
 

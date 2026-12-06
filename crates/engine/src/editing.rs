@@ -283,7 +283,17 @@ impl Session {
             let scene = self.scene.min(self.doc.scenes.len().saturating_sub(1));
             let last = self.doc.timeline(scene).frame_count().saturating_sub(1);
             let frame = self.doc.scene_start(scene).saturating_add(self.frame.min(last));
-            return Arc::new(StagePicture { doc: self.doc.clone(), frame, state: self.state, front: None });
+            let Some(preview) = self.paint_preview else {
+                return Arc::new(StagePicture { doc: self.doc.clone(), frame, state: self.state, front: None });
+            };
+            // A swatch under the pointer (#436): this picture alone, keyed apart from the
+            // document's states (counted up from 1) and the same for the same preview.
+            let mut doc = self.doc.clone();
+            self.apply_paint_preview(&mut doc, preview);
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            self.state.hash(&mut h);
+            preview.hash_into(&mut h);
+            return Arc::new(StagePicture { doc, frame, state: h.finish() | 1 << 63, front: None });
         };
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (self.state, self.scene, self.frame).hash(&mut h);
@@ -292,17 +302,30 @@ impl Session {
         }
         let hit = self.hit_overlay();
         hit.map(|(c, a)| [c.r, c.g, c.b, c.a, a].map(f32::to_bits)).hash(&mut h);
+        if let Some(p) = self.paint_preview {
+            p.hash_into(&mut h);
+        }
         let key = h.finish();
         if let Some((k, pic)) = &*self.picture_cache.borrow()
             && *k == key
         {
             return pic.clone();
         }
-        let mut doc = self.doc.clone();
+        // The document as the stage shows it: with the swatch under the pointer (#436).
+        let base = match self.paint_preview {
+            Some(p) => {
+                let mut d = self.doc.clone();
+                self.apply_paint_preview(&mut d, p);
+                std::borrow::Cow::Owned(d)
+            }
+            None => std::borrow::Cow::Borrowed(&self.doc),
+        };
+        let mut doc = base.as_ref().clone();
         let mut tl = Timeline::default();
         // The open symbol, in front.
+        // The open symbol, in front.
         let at = Affine::translate(view.origin.x, view.origin.y).mul(&Affine::scale(view.scale, view.scale));
-        let open = self.timeline().clone();
+        let open = edited(&base, self.scene, &self.editing).clone();
         // A button's hit area over the state being edited, translucent (ADR 0057).
         if let Some((tint, alpha)) = hit {
             let frame = anicraft_doc::player::hit_frame(open.frame_count());
@@ -315,7 +338,7 @@ impl Session {
         if view.in_place {
             for (i, l) in self.editing.iter().enumerate().rev() {
                 let parent = i.checked_sub(1).and_then(|j| self.editing.get(j));
-                let below = edited(&self.doc, self.scene, self.editing.get(..i).unwrap_or_default()).clone();
+                let below = edited(&base, self.scene, self.editing.get(..i).unwrap_or_default()).clone();
                 let xf = parent.map_or(Affine::IDENTITY, |p| p.transform);
                 let around = without(below, l.instance);
                 let layer = placed(&mut doc, around.clone(), xf, l.frame, ColorEffect::opacity(DIM));

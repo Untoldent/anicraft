@@ -1187,6 +1187,36 @@ impl MotionTween {
         }
     }
 
+    /// Places the whole motion by an even scale `k` (positive) and a move `d`, exactly: every
+    /// frame then shows the target scaled and moved so, eases and all, since each curve only
+    /// changes by a factor and an offset. The caller places the target's own transform the
+    /// same way. `false`, changing nothing, when a value would leave its property's range.
+    pub fn place_scaled(&mut self, k: f32, d: Vec2) -> bool {
+        if !(k.is_finite() && k > 0.0 && d.is_finite()) {
+            return false;
+        }
+        let map = |p: Property, v: f32| match p {
+            Property::X => Some(v * k + d.x),
+            Property::Y => Some(v * k + d.y),
+            Property::ScaleX | Property::ScaleY => Some(v * k),
+            _ => None,
+        };
+        let fits = self.tracks.iter().all(|t| t.keys.iter().all(|key| map(t.property, key.value).is_none_or(|v| t.property.range().contains(&v))));
+        let path = self.path.as_ref().map(|p| motion_path(&p.transformed(&Affine::translate(d.x, d.y).mul(&Affine::scale(k, k)))));
+        if !fits || matches!(path, Some(None)) {
+            return false;
+        }
+        for t in &mut self.tracks {
+            for key in &mut t.keys {
+                if let Some(v) = map(t.property, key.value) {
+                    key.value = v;
+                }
+            }
+        }
+        self.path = path.flatten();
+        true
+    }
+
     pub fn track(&self, p: Property) -> Option<&Track> {
         self.tracks.iter().find(|t| t.property == p)
     }
@@ -1427,6 +1457,99 @@ impl MotionTween {
             }
         }
         tail
+    }
+
+    /// The tween played backwards over a span whose last frame is `last` frames in (Reverse
+    /// Frames, ADR 0140): the object as the span's last frame shows it, which the reversed
+    /// span holds as its own, and the tween that takes it back to how the first frame showed
+    /// it. Frame `f` of the result shows what frame `last − f` showed.
+    ///
+    /// Every curve is mirrored in time with its eases played backwards (a held property
+    /// changes on the frames it changed on), the motion path runs the other way with its
+    /// pins on the same anchors, and a turning path's turn so far goes into the rotation
+    /// curve. A curve with keys past `last` is cut there, its last ease kept as it is.
+    pub fn reversed(&self, base: &Element, last: u32) -> (Element, MotionTween) {
+        let start = self.apply(base, last as f32);
+        let own = Props::of(base);
+        let mut tracks: Vec<Track> = self.tracks.iter().filter_map(|t| self.track_reversed(t, last)).collect();
+        // On a path the X and Y curves only time the travel, from the object's own position
+        // where one is missing: that position is another one now, so it is written down.
+        if self.path.is_some() {
+            for p in [Property::X, Property::Y] {
+                if !tracks.iter().any(|t| t.property == p) {
+                    let at = tracks.partition_point(|t| t.property.index() < p.index());
+                    tracks.insert(at, Track { property: p, keys: vec![PropertyKey { frame: 0, value: p.clamp(own.get(p)), ease: Easing::Linear }] });
+                }
+            }
+        }
+        let mut out = MotionTween { target: self.target, tracks, path: None, orient: self.orient, pins: Vec::new(), keep_area: self.keep_area };
+        if let Some(path) = &self.path {
+            let pts: Vec<Vec2> = path
+                .cmds
+                .iter()
+                .flat_map(|c| match *c {
+                    PathCmd::MoveTo(p) | PathCmd::LineTo(p) => vec![p],
+                    PathCmd::QuadTo(a, p) => vec![a, p],
+                    PathCmd::CubicTo(a, b, p) => vec![a, b, p],
+                    PathCmd::Close => Vec::new(),
+                })
+                .collect();
+            // A motion path is a move and cubics: its points backwards are one again.
+            let mut back = Path::new();
+            let mut it = pts.iter().rev().copied();
+            if let Some(p) = it.next() {
+                back.move_to(p);
+            }
+            while let (Some(a), Some(b), Some(p)) = (it.next(), it.next(), it.next()) {
+                back.cubic_to(a, b, p);
+            }
+            let anchors = path.cmds.len() as u32;
+            out.path = motion_path(&back);
+            out.pins = self.live_pins().into_iter().rev().filter(|p| p.frame <= last && p.anchor < anchors).map(|p| Pin { frame: last - p.frame, anchor: anchors - 1 - p.anchor }).collect();
+            // What the path had turned the object by the end, the way back starts from.
+            if self.orient
+                && let Some(op) = self.on_path(&own)
+            {
+                let turn = op.turn(last as f32);
+                if let Some(t) = out.track_mut(Property::Rotation) {
+                    for k in &mut t.keys {
+                        k.value = Property::Rotation.clamp(k.value + turn);
+                    }
+                }
+            }
+        }
+        out.sanitize();
+        (start, out)
+    }
+
+    /// One curve mirrored over frames `0..=last` (see [`MotionTween::reversed`]).
+    fn track_reversed(&self, t: &Track, last: u32) -> Option<Track> {
+        let geometric = self.keep_area && matches!(t.property, Property::ScaleX | Property::ScaleY);
+        let mut old: Vec<PropertyKey> = t.keys.iter().filter(|k| k.frame <= last).cloned().collect();
+        if old.len() < t.keys.len() {
+            // Keys past the span's end: the curve ends with the value it shows there.
+            let value = t.sample(last as f32, geometric)?;
+            if old.last().is_none_or(|k| k.frame < last) {
+                let ease = old.last().map_or(Easing::Linear, |k| k.ease.clone());
+                old.push(PropertyKey { frame: last, value, ease });
+            }
+        }
+        let mut keys: Vec<PropertyKey> = Vec::with_capacity(old.len());
+        if t.property.is_stepped() {
+            // A held value shows from its key up to the next one: mirrored, it starts one
+            // frame after where the next one was.
+            for (i, k) in old.iter().enumerate().rev() {
+                let until = old.get(i + 1).map_or(last.saturating_add(1), |n| n.frame);
+                keys.push(PropertyKey { frame: last.saturating_add(1).saturating_sub(until), value: k.value, ease: Easing::Linear });
+            }
+        } else {
+            for (i, k) in old.iter().enumerate().rev() {
+                // The ease into this key from the one before it, played backwards, leaves it.
+                let ease = i.checked_sub(1).and_then(|p| old.get(p)).map_or(Easing::Linear, |p| p.ease.reversed());
+                keys.push(PropertyKey { frame: last - k.frame, value: k.value, ease });
+            }
+        }
+        (!keys.is_empty()).then_some(Track { property: t.property, keys })
     }
 
     /// The target's filter list changed shape (ADR 0092): `map[old]` is where the filter that
@@ -2472,3 +2595,7 @@ mod tests {
         assert!(j.is_sane());
     }
 }
+
+#[cfg(test)]
+#[path = "motion_reverse_tests.rs"]
+mod reverse_tests;

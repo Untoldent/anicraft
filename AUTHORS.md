@@ -22,7 +22,7 @@ People who have contributed to AniCraft. The repository starts from one initial 
 * nocturney: localisation tests (Hebrew plurals, the product name).
 * Vincent Agerbech (va-moviestarplanet): XFL group placement.
 * scks1: raw drawings that align, distribute, turn and take strokes as one shape.
-* Untoldent: the selection stipple and its gradient detail (#404), the scene breadcrumb, names selected in dialogs.
+* Untoldent: the selection stipple and its gradient detail (#404), the scene breadcrumb, names selected in dialogs, the GPU's count of filtered scratch memory in flight (#664), no stale pasteboard fragments while stage tiles are replaced (#669).
 * gmrmad1: the zoom field, the Scale lock, playhead and scene-end fixes.
 * Koolskull: group registration at the centre of the artwork.
 * Kushagra Kumar (kk376): drawing with the camera layer hidden.
@@ -37,6 +37,13 @@ People who have contributed to AniCraft. The repository starts from one initial 
 * Hagai Baram (hrb9): the Hebrew fallback face, `iw` read as Hebrew, and right-to-left language detection, private-use tags included (#486).
 * FredApps: a test that linked artwork survives SVG export and re-import (#500).
 * Ayberk A. (AyberkA0): View Only the Active Layer, frame stepping that stops at the ends, a press that selects at once, an empty cell that selects, transparent PNG frames, the marquee that takes what it touches, Distribute to Layers, Match Size and Space Evenly, filter cards that fold, raw shapes moved from Properties, To Stage inside a symbol, aligning by outlines, and a swatch that closes the picker (#572 to #584).
-* ViktorBystrov72: stage zoom measured in device pixels, Hide Edges, and fitting the stage to an imported SVG (#590, #588, #587).
+* ViktorBystrov72: stage zoom measured in device pixels, Hide Edges, fitting the stage to an imported SVG, and the fitted zoom kept when the zoom field loses focus (#590, #588, #587, #633).
 * Neel Patel (N-NeelPatel): Convert Lines to Fills in a shape's properties (#562).
 * rcoenen: an imported Animate file that keeps its name, and the macOS crash on closing the window, with the move to egui 0.37 (#596, #594).
+* Yusuf Mantam (YusufMntm): the Lasso tool, Smooth, Straighten and Optimize Curves, curve handles pulled out with Alt, Create Object, the question before a motion tween makes a symbol, New Symbol, Fill alpha in Properties, shapes drawn from the centre, Alt-rotate about the opposite corner, saving a brush from Properties, the Eraser sharing the Brush's tip, View Only the Active Layer with folders, and the gradient stop fix (#624, #623, #622, #621, #618, #668, #650, #651, #635, #641, #666, #667, #634).
+* Ap3pp3rs94: Alt-drag a copy with Free Transform (#652).
+* Will Makes (WillMakes): `camera.set` saying which keyframe it edited (#674).
+* rcoenen: eased tweens from Animate files that ease the way Flash draws them, and a genuine Flash 8 file as a test fixture (#663, #661).
+* DadStay: Previous Keyframe and Next Keyframe, and the icons and keys of the Lasso's Polygon and Magic Wand modes (from #619).
+* DadStay: Previous Keyframe and Next Keyframe; the first attempt at Reverse Frames, Distribute to Keyframes, Convert to Frame-by-Frame, a sound's in and out points and Split Audio, and the fields those points are kept in (from #619).
+* DadStay: Previous Keyframe and Next Keyframe, and the first versions of the Frame Picker panel and of effects on a layer and a keyframe that ours were rebuilt from (from #619).
