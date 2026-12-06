@@ -276,6 +276,23 @@ pub fn finish_all(app: &mut App, clean: bool) {
     }
 }
 
+/// Release the writers after a graphics checkpoint. Clean tabs still get the ordinary
+/// cleanup, while dirty tabs and the active tab's deferred ink keep their recovery copies.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn finish_graphics_checkpoints(app: &mut App) {
+    let finish = |session: &Session, saver: &mut DocSaver, has_ink| {
+        if session.is_dirty() || has_ink {
+            saver.release_checkpoint();
+        } else {
+            saver.finish(session, true);
+        }
+    };
+    finish(&app.s, &mut app.recovery.doc, !app.ink.is_empty());
+    for parked in app.tabs.slots.iter_mut().filter_map(|slot| slot.parked.as_mut()) {
+        finish(&parked.s, &mut parked.saver, false);
+    }
+}
+
 /// Parked documents followed by the active one, which should be opened last on restart.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn graphics_sessions(app: &App) -> impl Iterator<Item = (&Session, &DocSaver)> {

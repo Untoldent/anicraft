@@ -256,7 +256,7 @@ static FRAMES: AtomicU32 = AtomicU32::new(0);
 /// The attempt the window runs on now (for the record a mid-session loss leaves).
 static CURRENT: Mutex<Option<(Attempt, WindowBackend)>> = Mutex::new(None);
 /// The window closed to open again another way (ADR 0092), with the document to open then.
-static REOPEN: Mutex<Option<Option<PathBuf>>> = Mutex::new(None);
+static REOPEN: Mutex<Option<Vec<PathBuf>>> = Mutex::new(None);
 
 /// Opens the log in `dir` for this run (the previous run's becomes `anicraft.previous.log`) and
 /// returns the attempts to try last: the one an earlier session lost its graphics device in (for
@@ -344,16 +344,15 @@ pub fn current() -> Option<String> {
     CURRENT.lock().ok().and_then(|g| g.map(|(attempt, _)| attempt.label()))
 }
 
-/// The window is closing to open again another way, then with `file` (the app asks this when
-/// its graphics device is gone).
-pub fn ask_reopen(file: Option<PathBuf>) {
+/// The window closed after a surface stall. Open these saved tabs in the next window.
+pub fn ask_reopen(files: Vec<PathBuf>) {
     if let Ok(mut g) = REOPEN.lock() {
-        *g = Some(file);
+        *g = Some(files);
     }
 }
 
-/// Whether the window that just closed asked to open again, and with which document.
-pub fn take_reopen() -> Option<Option<PathBuf>> {
+/// Take the reopen request, which can have no saved paths when all work is in recovery.
+pub fn take_reopen() -> Option<Vec<PathBuf>> {
     REOPEN.lock().ok().and_then(|mut g| g.take())
 }
 
@@ -380,7 +379,7 @@ fn replacement_command(
     profile: &crate::launch_profile::Profile,
     failed: WindowBackend,
     files: &[PathBuf],
-    shot: Option<(&std::path::Path, Option<u32>)>,
+    options: &crate::WindowOptions,
 ) -> std::process::Command {
     use crate::launch_profile::{ROOT_ENV, VERSION};
     let backend = match failed {
@@ -393,32 +392,54 @@ fn replacement_command(
     let mut child = std::process::Command::new(exe);
     child.env(REOPEN_PIPE, backend).env("ANICRAFT_STAGE_RENDERER", "cpu").env_remove(ROOT_ENV)
         .stdin(std::process::Stdio::piped());
-    if let Some(root) = profile.root() {
-        if shot.is_some() {
-            // A Nightly screenshot can only have started through the existing wrapper form.
-            // Use that same grammar with the validated root, never both forms together.
-            child.env(ROOT_ENV, root);
-        } else {
-            child.args(["--launch-profile", VERSION, "--profile-root"]).arg(root);
-        }
-    }
-    if let Some((path, width)) = shot {
+    if let Some(path) = &options.shot {
         child.arg("--screenshot").arg(path);
-        if let Some(width) = width {
+        if let Some(width) = options.look.shot_width {
             child.arg("--shot-width").arg(width.to_string());
         }
+    }
+    if let Some(lang) = &options.look.lang {
+        child.args(["--lang", lang]);
+    }
+    if let Some(percent) = options.look.scale_percent {
+        child.arg("--scale").arg(percent.to_string());
+    }
+    if let Some(path) = &options.look.theme_file {
+        child.arg("--theme").arg(path);
+    } else if let Some(palette) = options.look.theme {
+        use crate::theme::Palette;
+        child.args(["--theme", match palette {
+            Palette::Graphite => "graphite",
+            Palette::HighContrast => "high-contrast",
+            Palette::Light => "light",
+        }]);
+    }
+    if let Some(view) = options.reopen_view(false) {
+        child.args(["--open", view]);
+    }
+    if let Some(root) = profile.root() {
+        child.env_remove(anicraft_cli::control::PORT_ENV);
+        if child.get_args().len() == 0 {
+            child.args(["--launch-profile", VERSION, "--profile-root"]).arg(root);
+        } else {
+            // The Launcher grammar only accepts file names. A Nightly with run options
+            // uses the wrapper grammar with the same validated root.
+            child.env(ROOT_ENV, root);
+        }
+    } else if let Some(port) = options.control {
+        child.arg("--control").arg(port.to_string());
     }
     child.arg("--").args(files);
     child
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn replace_lost_window(files: &[PathBuf], shot: Option<(&std::path::Path, Option<u32>)>) -> std::io::Result<std::process::Child> {
+pub fn replace_lost_window(files: &[PathBuf], options: &crate::WindowOptions) -> std::io::Result<std::process::Child> {
     if std::env::var_os(REOPEN_PIPE).is_some() {
         return Err(std::io::Error::other("the replacement window also lost its device")); // i18n-exempt: startup diagnostic
     }
     let failed = CURRENT.lock().ok().and_then(|current| current.map(|(_, backend)| backend)).unwrap_or_default();
-    replacement_command(&std::env::current_exe()?, crate::launch_profile::current(), failed, files, shot).spawn()
+    replacement_command(&std::env::current_exe()?, crate::launch_profile::current(), failed, files, options).spawn()
 }
 
 /// Whether a failure after the window was up came from the graphics (wgpu, its surface, the
@@ -559,13 +580,34 @@ mod tests {
     fn stable_replacement_keeps_screenshot_options_and_literal_document_paths() {
         let files = [PathBuf::from("walk cycle.anicraft"), PathBuf::from("--profile-root")];
         let shot = Path::new("screen shot.png");
-        let command = replacement_command(Path::new("anicraft"), &Profile::Stable, Dx12, &files, Some((shot, Some(800))));
+        let options = crate::WindowOptions { shot: Some(shot.into()), look: crate::Look { shot_width: Some(800), ..Default::default() }, ..Default::default() };
+        let command = replacement_command(Path::new("anicraft"), &Profile::Stable, Dx12, &files, &options);
         let launch = read_command(&command);
         let args = crate::parse_args(launch.args.into_iter().map(|arg| arg.into_string().unwrap())).unwrap();
         assert_eq!(launch.profile, Profile::Stable);
         assert_eq!(args.files, files);
         assert_eq!(args.shot.as_deref(), Some(shot));
         assert_eq!(args.look.shot_width, Some(800));
+    }
+
+    #[test]
+    fn graphics_reopen_regression_preserves_run_options() {
+        let original = crate::parse_args([
+            "--lang", "pseudo", "--scale", "137.5%", "--open", "testmovie", "--control", "9878", "--theme", "theme file.json",
+            "--", "scene with spaces.anicraft", "--control",
+        ].into_iter().map(str::to_owned)).unwrap();
+        let mut options = crate::WindowOptions { look: original.look.clone(), open: original.open.clone(), control: original.control, ..Default::default() };
+        let command = replacement_command(Path::new("anicraft"), &Profile::Stable, Dx12, &original.files, &options);
+        let launch = read_command(&command);
+        let restarted = crate::parse_args(launch.args.into_iter().map(|arg| arg.into_string().unwrap())).unwrap();
+        assert_eq!(launch.profile, Profile::Stable);
+        assert_eq!(restarted, original);
+        assert_eq!(options.reopen_view(true), None, "the demo must not be recreated while its edits could be restored");
+
+        options.open = Some("publishreport".into());
+        let command = replacement_command(Path::new("anicraft"), &Profile::Stable, Dx12, &original.files, &options);
+        let args = crate::parse_args(read_command(&command).args.into_iter().map(|arg| arg.into_string().unwrap())).unwrap();
+        assert_eq!(args.open, None, "a replacement must not publish again");
     }
 
     #[test]
@@ -578,7 +620,7 @@ mod tests {
         assert!(require_profile(BuildFlavor::NightlyV1, &legacy.profile).is_err());
 
         let exe = Path::new("anicraft");
-        let command = replacement_command(exe, &profile, Vulkan, &files, None);
+        let command = replacement_command(exe, &profile, Vulkan, &files, &crate::WindowOptions::default());
         assert!(command.get_envs().any(|(key, value)| key == launch_profile::ROOT_ENV && value.is_none()));
         let launch = read_command(&command);
         require_profile(BuildFlavor::NightlyV1, &launch.profile).unwrap();
@@ -590,13 +632,30 @@ mod tests {
         assert_eq!(launch.args, ["--".into(), files[0].clone().into_os_string(), files[1].clone().into_os_string()]);
 
         let shot = Path::new("nightly shot.png");
-        let command = replacement_command(exe, &profile, Vulkan, &files, Some((shot, Some(640))));
-        let launch = read_command(&command);
-        let args = crate::parse_args(launch.args.into_iter().map(|arg| arg.into_string().unwrap())).unwrap();
-        assert_eq!(launch.profile, profile);
-        assert_eq!(args.files, files);
-        assert_eq!(args.shot.as_deref(), Some(shot));
-        assert_eq!(args.look.shot_width, Some(640));
+        for shot in [None, Some(shot)] {
+            let options = crate::WindowOptions {
+                shot: shot.map(PathBuf::from),
+                look: crate::Look {
+                    shot_width: shot.map(|_| 640),
+                    lang: Some("pseudo".into()),
+                    scale_percent: Some(125.0),
+                    theme: Some(crate::theme::Palette::HighContrast),
+                    ..Default::default()
+                },
+                open: Some("shortcuts".into()),
+                control: Some(9878),
+            };
+            let command = replacement_command(exe, &profile, Vulkan, &files, &options);
+            assert!(command.get_envs().any(|(key, value)| key == anicraft_cli::control::PORT_ENV && value.is_none()));
+            let launch = read_command(&command);
+            let args = crate::parse_args(launch.args.into_iter().map(|arg| arg.into_string().unwrap())).unwrap();
+            assert_eq!(launch.profile, profile);
+            assert_eq!(args.files, files);
+            assert_eq!(args.shot.as_deref(), shot);
+            assert_eq!(args.look, options.look);
+            assert_eq!(args.open, options.open);
+            assert_eq!(args.control, None);
+        }
     }
 
     #[test]
@@ -663,7 +722,7 @@ mod tests {
                 let root = PathBuf::from(std::env::var_os(ROOT).unwrap());
                 let result = || {
                     assert_eq!(wait_for_failed_window().unwrap(), Some(Dx12));
-                    assert!(replace_lost_window(&[], None).is_err());
+                    assert!(replace_lost_window(&[], &crate::WindowOptions::default()).is_err());
                     let health = Session::begin(Some(&root), "child", None).unwrap().unwrap();
                     assert!(!health.previous_unclean());
                     let recovery = root.join("Recovery");

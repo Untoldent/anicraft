@@ -30,7 +30,6 @@ use anicraft_engine::recovery::Checkpoint;
 #[derive(Default)]
 struct Snapshot {
     files: Vec<PathBuf>,
-    shot: Option<(PathBuf, Option<u32>)>,
     tabs: Vec<TabSnapshot>,
 }
 
@@ -49,7 +48,7 @@ enum TabRecovery {
 
 impl Snapshot {
     fn capture(app: &crate::app::App) -> Self {
-        let mut snapshot = Self { shot: app.shot.as_ref().map(|shot| (shot.path.clone(), shot.width)), ..Self::default() };
+        let mut snapshot = Self::default();
         for (session, saver) in crate::tabs::graphics_sessions(app) {
             let was_dirty = session.is_dirty();
             let has_ink = std::ptr::eq(session, &app.s) && !app.ink.is_empty();
@@ -111,6 +110,7 @@ impl Snapshot {
 
 struct WindowRecovery {
     snapshot: Snapshot,
+    options: crate::WindowOptions,
     finish_session: Box<dyn FnOnce()>,
 }
 
@@ -120,8 +120,8 @@ thread_local! {
     static BEFORE_PAINT: RefCell<Option<WindowRecovery>> = const { RefCell::new(None) };
 }
 
-pub fn begin_window(app: &crate::app::App, finish_session: impl FnOnce() + 'static) {
-    BEFORE_PAINT.with(|slot| slot.replace(Some(WindowRecovery { snapshot: Snapshot::capture(app), finish_session: Box::new(finish_session) })));
+pub fn begin_window(app: &crate::app::App, options: crate::WindowOptions, finish_session: impl FnOnce() + 'static) {
+    BEFORE_PAINT.with(|slot| slot.replace(Some(WindowRecovery { snapshot: Snapshot::capture(app), options, finish_session: Box::new(finish_session) })));
 }
 
 pub fn finished_window() {
@@ -179,10 +179,7 @@ fn handoff(why: &str, window: WindowRecovery) -> ! {
     crate::startup::lost_mid_session();
     let (replacement, failures) = save_and_replace(
         window.snapshot,
-        |snapshot| {
-            let shot = snapshot.shot.as_ref().map(|(path, width)| (path.as_path(), *width));
-            crate::startup::replace_lost_window(&snapshot.files, shot)
-        },
+        |snapshot| crate::startup::replace_lost_window(&snapshot.files, &window.options),
         window.finish_session,
     );
     match replacement {
@@ -467,6 +464,10 @@ fn notice_due(at: f64) -> bool {
 /// device gone saves the work for the next window, records how it went, and closes this one so
 /// it can open again another way ([`crate::startup::ask_reopen`]).
 pub fn tick(app: &mut crate::app::App, ctx: &egui::Context) {
+    // An ordinary close (including one awaiting confirmation) gets to finish on its own.
+    if app.allow_close || ctx.input(|i| i.viewport().close_requested()) {
+        return;
+    }
     let news = take_news();
     // App::ui handles confirmed loss before returning to the painter. Only an unconfirmed
     // stuck surface can take the ordinary close-and-reopen path below.
@@ -484,12 +485,16 @@ pub fn tick(app: &mut crate::app::App, ctx: &egui::Context) {
     }
     let Some(why) = news.gone else { return };
     crate::startup::line(&format!("closing the window to open it again another way ({why})"));
-    // The work goes to the recovery folder for the next window (the lock goes, so it finds it).
-    crate::tabs::finish_all(app, false);
     crate::startup::lost_mid_session();
-    // A saved document opens again as it was; unsaved work is offered back.
-    let file = app.s.path.clone().filter(|_| !app.s.is_dirty());
-    crate::startup::ask_reopen(file);
+    close_for_stuck_surface(app, ctx);
+}
+
+fn close_for_stuck_surface(app: &mut crate::app::App, ctx: &egui::Context) {
+    let mut snapshot = Snapshot::capture(app);
+    snapshot.flush();
+    // Save the work before another paint. Keep the writers live until exit in case the device
+    // reports a confirmed loss before the window closes.
+    app.reopen_after_surface_stall = Some(snapshot.files);
     app.allow_close = true;
     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
 }
@@ -508,6 +513,78 @@ mod tests {
         assert!(lost_painter_panic("src/renderer.rs", "Failed to create staging buffer for index data."));
         assert!(lost_painter_panic("egui-wgpu-0.37.0/src/renderer.rs", "driver failure"));
         assert!(!lost_painter_panic("src/app.rs", "an unrelated bug"));
+    }
+
+    #[test]
+    fn graphics_reopen_regression_keeps_parked_saved_tabs() {
+        use anicraft_engine::Session;
+        use serde_json::json;
+
+        let dir = std::env::temp_dir().join(format!("anicraft-stuck-surface-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let ctx = egui::Context::default();
+        let app = || crate::app::App::with_context(&ctx, Session::default(), Some(dir.join("unused.png")));
+        eframe::App::on_exit(&mut app(), None);
+        assert!(crate::startup::take_reopen().is_none(), "an ordinary exit never requests a reopen");
+
+        for count in 0..=2 {
+            let files = [dir.join(format!("parked-{count}.anicraft")), dir.join(format!("active-{count}.anicraft"))];
+            let mut app = app();
+            for (index, path) in files[..count].iter().enumerate() {
+                if index != 0 {
+                    app.request("file.new", json!({}));
+                }
+                app.run("file.save", json!({"path": path})).unwrap();
+            }
+            close_for_stuck_surface(&mut app, &ctx);
+            eframe::App::on_exit(&mut app, None);
+            assert_eq!(crate::startup::take_reopen().unwrap(), files[..count]);
+            assert!(crate::startup::take_reopen().is_none(), "only one reopen was requested");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn graphics_reopen_regression_recovers_dirty_tabs_without_reopening_stale_files() {
+        use anicraft_engine::{Session, format, recovery};
+        use serde_json::json;
+
+        let dir = std::env::temp_dir().join(format!("anicraft-stuck-mixed-{}", std::process::id()));
+        crate::platform::set_recovery_dir_for_tests(Some(dir.clone()));
+        let ctx = egui::Context::default();
+        let mut app = crate::app::App::with_context(&ctx, Session::default(), Some(dir.join("unused.png")));
+        crate::platform::set_recovery_dir_for_tests(None);
+        let clean = dir.join("clean.anicraft");
+        let backed = dir.join("backed.anicraft");
+        let fallback = dir.join("fallback.anicraft");
+        let mut copies = Vec::new();
+        for (path, edited) in [(Some(&clean), false), (Some(&backed), true), (None, true), (Some(&fallback), true)] {
+            if let Some(path) = path {
+                app.run("file.save", json!({"path": path})).unwrap();
+            }
+            if edited {
+                app.run("draw.rect", json!({"x": 5, "y": 5, "w": 10, "h": 10})).unwrap();
+                if path == Some(&fallback) {
+                    app.recovery.doc = Default::default();
+                } else {
+                    copies.push((app.recovery.doc.id().unwrap(), app.s.doc.clone()));
+                }
+            }
+            if path != Some(&fallback) {
+                app.request("file.new", json!({}));
+            }
+        }
+        let saved = format::load(&backed).unwrap();
+        close_for_stuck_surface(&mut app, &ctx);
+        assert_eq!(app.reopen_after_surface_stall.take().unwrap(), [clean, fallback]);
+        crate::tabs::finish_graphics_checkpoints(&mut app);
+        assert_eq!(recovery::scan(&dir, None).len(), copies.len());
+        for (id, doc) in copies {
+            assert_eq!(recovery::load(&dir, &id).unwrap().0, doc);
+        }
+        assert_eq!(format::load(&backed).unwrap(), saved);
+        drop(app);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -677,7 +754,7 @@ mod tests {
         assert_eq!(app.ink.len(), 1, "the completed stroke still belongs to the deferred queue");
         assert!(!app.s.is_dirty());
 
-        begin_window(&app, || {});
+        begin_window(&app, crate::WindowOptions::default(), || {});
         prepare_paint(&app);
         let (_, mut window) = take_recovery(Some("confirmed device loss".into())).unwrap();
         assert_eq!(window.snapshot.flush(), 0);
@@ -742,7 +819,7 @@ mod tests {
             let _ = running.send(first.prepare());
         });
 
-        begin_window(&app, || {});
+        begin_window(&app, crate::WindowOptions::default(), || {});
         let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| crate::ink::frame(&mut app, ui.ctx()));
         frame.textures_delta.clear();
         prepare_paint(&app);
@@ -775,7 +852,7 @@ mod tests {
         assert_eq!(app.s.history_len(), before_undo + 3);
         assert_eq!(recovered, app.s.doc, "recovery paints the same three strokes in the same order and symbol frame");
 
-        begin_window(&app, || {});
+        begin_window(&app, crate::WindowOptions::default(), || {});
         prepare_paint(&app);
         let (_, mut window) = take_recovery(confirmed()).unwrap();
         assert_eq!(window.snapshot.flush(), 0);

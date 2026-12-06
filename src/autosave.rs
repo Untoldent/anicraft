@@ -208,6 +208,13 @@ impl DocSaver {
             saver.finish(keep.then(|| (s.doc.clone(), s.path.clone())));
         }
     }
+
+    /// The graphics handoff already flushed the copy. Release the writer and its lock without
+    /// overwriting that copy (which can include deferred ink) or clearing an earlier one.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn release_checkpoint(&mut self) {
+        self.saver = None;
+    }
 }
 
 /// Removes another session's copy once this one holds its work (the user chose Restore).

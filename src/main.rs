@@ -173,12 +173,35 @@ struct Look {
     /// `--theme <file>.json`: a theme file of the user's (ADR 0117), its folder the themes
     /// folder for the run.
     theme_file: Option<PathBuf>,
-    scale: Option<f32>,
+    /// Keep the percentage as parsed so a replacement can pass it back without rounding.
+    scale_percent: Option<f32>,
     /// `--lang`: a locale code, `auto` or `pseudo` (ADR 0040).
     lang: Option<String>,
     /// `--shot-width`: the screenshot scaled down to this many pixels across (the user guide's
     /// pictures, ADR 0069).
     shot_width: Option<u32>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, Default, PartialEq)]
+struct WindowOptions {
+    shot: Option<PathBuf>,
+    open: Option<String>,
+    look: Look,
+    control: Option<u16>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl WindowOptions {
+    /// Most `--open` targets are one-shot demos that edit documents or run commands.
+    /// Repeat only view requests and the built-in Test Movie demo if no work awaits restore.
+    fn reopen_view(&self, recovery_pending: bool) -> Option<&str> {
+        match self.open.as_deref() {
+            view @ Some("about" | "files" | "licenses" | "palette" | "prefs" | "shortcuts") => view,
+            view @ Some("testmovie" | "testmovieinside") if !recovery_pending => view,
+            _ => None,
+        }
+    }
 }
 
 /// This run's Nightly session record, shared by the desktop exit paths.
@@ -202,8 +225,8 @@ impl Nightly {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn run(attempt: startup::Attempt, files: &[PathBuf], shot: Option<PathBuf>, open: Option<String>, look: Look, control: Option<u16>, nightly: Nightly) -> eframe::Result {
-    let options = attempt.options(eframe::NativeOptions {
+fn run(attempt: startup::Attempt, files: &[PathBuf], options: WindowOptions, reopening: bool, nightly: Nightly) -> eframe::Result {
+    let native = attempt.options(eframe::NativeOptions {
         viewport: platform::viewport(egui::ViewportBuilder::default().with_title(platform::name()).with_inner_size([1600.0, 940.0]).with_min_inner_size([960.0, 600.0])),
         ..Default::default()
     });
@@ -211,18 +234,19 @@ fn run(attempt: startup::Attempt, files: &[PathBuf], shot: Option<PathBuf>, open
     // opening an Animate document from the command line lays its text out right here.
     anicraft_engine::text::Fonts::register(theme::embedded_fonts());
     // `--lang` before the window exists, so its first status line is in that language too.
-    i18n::force(look.lang.as_deref());
+    i18n::force(options.look.lang.as_deref());
     let (session, report) = open_session(files.first().map(PathBuf::as_path));
     let files = files.to_vec();
     eframe::run_native(
         platform::name(),
-        options,
+        native,
         Box::new(move |cc| {
+            let look = &options.look;
             // A document the system hands over while AniCraft is idle wakes it (ADR 0062).
             platform::wake_on_requests(&cc.egui_ctx);
             startup::log_adapter(cc.wgpu_render_state.as_ref());
-            let starting_fresh = files.is_empty() && shot.is_none();
-            let mut a = app::App::new(cc, session, shot);
+            let starting_fresh = files.is_empty() && options.shot.is_none();
+            let mut a = app::App::new(cc, session, options.shot.clone());
             // A file named on the command line keeps its tab, even an imported one (ADR 0112).
             if let Some((_, more)) = files.split_first() {
                 a.tabs.keep_first();
@@ -260,12 +284,13 @@ fn run(attempt: startup::Attempt, files: &[PathBuf], shot: Option<PathBuf>, open
             if starting_fresh && a.prefs.start_screen {
                 start::open(&mut a);
             }
-            a.preview_look(&cc.egui_ctx, look.theme, look.theme_file.as_deref(), look.scale);
+            a.preview_look(&cc.egui_ctx, look.theme, look.theme_file.as_deref(), look.scale_percent.map(|pct| pct / 100.0));
             // `--control`: an assistant can edit this window live (ADR 0104).
-            if let Some(port) = control {
+            if let Some(port) = options.control {
                 remote::start(&mut a, &cc.egui_ctx, port);
             }
-            a.open_panel(open.as_deref());
+            let view = if reopening { options.reopen_view(!a.recovery.found.is_empty()) } else { options.open.as_deref() };
+            a.open_panel(view);
             match report {
                 // An imported document says what came across, as opening it from the menu does.
                 Opened::Imported(r) => a.status_ok(tr!("{report} Save to keep it as an AniCraft document.", report = r)),
@@ -273,7 +298,7 @@ fn run(attempt: startup::Attempt, files: &[PathBuf], shot: Option<PathBuf>, open
                 Opened::Quiet => {}
             }
             if cc.wgpu_render_state.is_some() {
-                gpu_watch::begin_window(&a, move || nightly.finish(startup::started()));
+                gpu_watch::begin_window(&a, options, move || nightly.finish(startup::started()));
             }
             Ok(Box::new(a))
         }),
@@ -353,7 +378,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                 out.look.theme_file = file;
             }
             "--scale" => match args.next().and_then(|s| s.trim_end_matches('%').parse::<f32>().ok()) {
-                Some(pct) if pct.is_finite() => out.look.scale = Some(pct / 100.0),
+                Some(pct) if pct.is_finite() => out.look.scale_percent = Some(pct),
                 _ => return Err("--scale takes a percentage, such as 150".into()), // i18n-exempt: a console message
             },
             "--lang" => match args.next() {
@@ -580,6 +605,7 @@ fn main() -> eframe::Result {
     // The control port is a stable service: Nightly never opens one, nor reads a port left in the
     // environment by a launch that forwarded its variables.
     let control = if platform::stable_services_allowed() { control_port(control) } else { None };
+    let options = WindowOptions { shot, open, look, control };
     // macOS hands documents over as Apple Events, the one that launched the app included: listen
     // from before the event loop starts until it ends (ADR 0062).
     let _documents = platform::listen_for_documents();
@@ -624,7 +650,8 @@ fn main() -> eframe::Result {
             for (n, attempt) in attempts.iter().enumerate() {
                 startup::trying(attempt, n + 1, attempts.len());
                 let mut unwound = false;
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(*attempt, &files, shot.clone(), open.clone(), look.clone(), control, nightly.clone())));
+                let reopening = failed_backend.is_some() || reopened != 0;
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(*attempt, &files, options.clone(), reopening, nightly.clone())));
                 why = match result {
                     Ok(Ok(())) => {
                         // The window's surface stayed stuck mid-session (ADR 0092): it closed
@@ -637,7 +664,7 @@ fn main() -> eframe::Result {
                             last.retain(|l| *l != attempt.label());
                             last.push(attempt.label());
                             forced = None;
-                            files = reopen.into_iter().collect();
+                            files = reopen;
                             opening = true;
                             break;
                         }

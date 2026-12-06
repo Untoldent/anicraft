@@ -16,8 +16,9 @@ through the failed renderer can itself fail, before the existing close-and-reope
   across the call to the painter, so a panic there after a confirmed loss can use the same handoff.
   The device-lost callback publishes confirmation atomically so the panic hook can read it
   without waiting on the graphics-health mutex.
-  Uncaptured errors, a stuck surface, intentional device destruction and unrelated panics keep
-  their existing paths.
+  Uncaptured errors, intentional device destruction and unrelated panics keep their existing
+  paths. A stuck surface still closes and reopens in the same process. Before closing it applies the
+  same checkpoint and saved-file fallback rules to the active tab and all parked tabs.
 * Queue each dirty tab's snapshot on its own autosave worker and wait for the result. Report
   failures in the startup log. The replacement reopens saved files for clean tabs and for
   modified tabs without a usable recovery copy. The existing Recover window offers the copies
@@ -35,7 +36,9 @@ through the failed renderer can itself fail, before the existing close-and-reope
   The original exits without unwinding the failed graphics stack.
 * Use the installed launch profile and its validated root. The replacement goes through normal
   launch validation. Nightly uses the Launcher's selector/root pair, or the existing wrapper form
-  for a screenshot run. Place all saved paths after the argument delimiter.
+  when forwarding run options. Keep the run's language, scale, theme, screenshot settings and
+  Stable control port. Only repeat safe view requests from `--open`. The Test Movie demo can
+  reopen when no recovery copy is waiting. Place all saved paths after the argument delimiter.
 * Finish the original Nightly session before exit, even when spawning the replacement fails.
   Keep any previous interruption that the window has yet to show. The replacement takes the
   profile lease and starts its own session as usual.

@@ -631,6 +631,9 @@ pub struct App {
     pub tabs: crate::tabs::Tabs,
     /// The window may close: every document's unsaved changes were saved or given up.
     pub allow_close: bool,
+    /// Saved paths to reopen after a surface stall. Recovery copies are already flushed.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) reopen_after_surface_stall: Option<Vec<PathBuf>>,
     /// The file dialog a command asked for (command, parameter, title, file name), shown at the
     /// end of the frame, and the open dialog's answer to come.
     #[cfg(not(target_arch = "wasm32"))]
@@ -960,6 +963,8 @@ impl App {
             show_shortcuts: false,
             tabs: crate::tabs::Tabs::new(placeholder),
             allow_close: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            reopen_after_surface_stall: None,
             #[cfg(not(target_arch = "wasm32"))]
             file_request: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -4832,6 +4837,14 @@ impl eframe::App for App {
         // Every open document (ADR 0112): unsaved work nobody decided about is kept for the
         // next start.
         let clean = self.allow_close || self.shot.is_some();
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(files) = self.reopen_after_surface_stall.take() {
+            crate::tabs::finish_graphics_checkpoints(self);
+            crate::startup::ask_reopen(files);
+        } else {
+            crate::tabs::finish_all(self, clean);
+        }
+        #[cfg(target_arch = "wasm32")]
         crate::tabs::finish_all(self, clean);
         #[cfg(not(target_arch = "wasm32"))]
         if crate::platform::stable_services_allowed() {
