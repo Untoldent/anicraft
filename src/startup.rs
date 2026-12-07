@@ -723,8 +723,7 @@ mod tests {
                     );
                     let launch = launch_profile::prepare_launch(BuildFlavor::NightlyV1, command.get_args().map(OsString::from)).unwrap();
                     assert!(!launch.is_version_query());
-                    let profile_root = std::fs::canonicalize(&root).unwrap();
-                    assert_eq!(launch_profile::current().root(), Some(profile_root.as_path()));
+                    assert_eq!(launch_profile::current().root(), Some(root.as_path()));
                     let health = Session::begin(launch_profile::current().root(), "child", None).unwrap().unwrap();
                     assert!(!health.previous_unclean());
                     let recovery = root.join("Recovery");
@@ -745,6 +744,8 @@ mod tests {
             _ => {
                 let root = std::env::temp_dir().join(format!("anicraft-gpu-handoff-{}-{}", std::process::id(), anicraft_engine::recovery::now_secs()));
                 std::fs::create_dir(&root).unwrap();
+                // The Nightly validator rejects symlink components, including temp-directory aliases.
+                let root = std::fs::canonicalize(root).unwrap();
                 wait(process("original", &root).env_remove(REOPEN_PIPE).spawn().unwrap());
                 let deadline = Instant::now() + Duration::from_secs(20);
                 let result = loop {
