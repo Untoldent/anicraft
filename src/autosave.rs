@@ -326,6 +326,12 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
             Outcome::Cleared { .. } => {}
         }
     }
+    // A stuck-surface checkpoint already includes deferred ink. Closing frames can still
+    // commit part of that queue, so don't replace or clear the copy from the live document.
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.reopen_after_surface_stall.is_some() {
+        return;
+    }
     let r = &mut app.recovery.doc;
     let Some(saver) = &mut r.saver else { return };
     if !app.prefs.autosave || !app.s.is_dirty() {

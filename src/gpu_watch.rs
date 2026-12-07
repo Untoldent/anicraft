@@ -556,17 +556,23 @@ mod tests {
         crate::platform::set_recovery_dir_for_tests(None);
         let clean = dir.join("clean.anicraft");
         let backed = dir.join("backed.anicraft");
+        let blocked = dir.join("blocked.anicraft");
         let fallback = dir.join("fallback.anicraft");
         let mut copies = Vec::new();
-        for (path, edited) in [(Some(&clean), false), (Some(&backed), true), (None, true), (Some(&fallback), true)] {
+        for (path, edited) in [(Some(&clean), false), (Some(&backed), true), (None, true), (Some(&blocked), true), (Some(&fallback), true)] {
             if let Some(path) = path {
                 app.run("file.save", json!({"path": path})).unwrap();
+            }
+            if path == Some(&blocked) {
+                // Force the writer's document publication to fail with no earlier usable copy.
+                let id = app.recovery.doc.id().unwrap();
+                std::fs::create_dir(recovery::document_path(&dir, &id)).unwrap();
             }
             if edited {
                 app.run("draw.rect", json!({"x": 5, "y": 5, "w": 10, "h": 10})).unwrap();
                 if path == Some(&fallback) {
                     app.recovery.doc = Default::default();
-                } else {
+                } else if path != Some(&blocked) {
                     copies.push((app.recovery.doc.id().unwrap(), app.s.doc.clone()));
                 }
             }
@@ -575,16 +581,72 @@ mod tests {
             }
         }
         let saved = format::load(&backed).unwrap();
+        let blocked_saved = format::load(&blocked).unwrap();
         close_for_stuck_surface(&mut app, &ctx);
-        assert_eq!(app.reopen_after_surface_stall.take().unwrap(), [clean, fallback]);
+        assert_eq!(app.reopen_after_surface_stall.take().unwrap(), [clean, blocked.clone(), fallback]);
         crate::tabs::finish_graphics_checkpoints(&mut app);
         assert_eq!(recovery::scan(&dir, None).len(), copies.len());
         for (id, doc) in copies {
             assert_eq!(recovery::load(&dir, &id).unwrap().0, doc);
         }
         assert_eq!(format::load(&backed).unwrap(), saved);
+        assert_eq!(format::load(&blocked).unwrap(), blocked_saved);
         drop(app);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn closing_frame_autosave_preserves_both_deferred_strokes() {
+        use anicraft_engine::{Session, cmds_brush::{PaintMode, stroke_request}, format, geom::Vec2, recovery};
+        use serde_json::json;
+
+        let dir = std::env::temp_dir().join(format!("anicraft-closing-ink-{}", std::process::id()));
+        crate::platform::set_recovery_dir_for_tests(Some(dir.clone()));
+        let ctx = egui::Context::default();
+        let mut app = crate::app::App::with_context(&ctx, Session::default(), Some(dir.join("unused.png")));
+        crate::platform::set_recovery_dir_for_tests(None);
+        let original = dir.join("saved.anicraft");
+        app.run("file.save", json!({"path": original})).unwrap();
+        let saved = app.s.doc.clone();
+        let id = app.recovery.doc.id().unwrap();
+        app.prefs.autosave = true;
+        app.prefs.autosave_edits = 1;
+        app.tool = crate::app::Tool::Brush;
+        app.s.style.object_drawing = true;
+        let mut queue = |y| {
+            let samples: Vec<_> = (0..crate::ink::DEFER_SAMPLES).map(|i| (Vec2::new(10.0 + i as f32, y), None)).collect();
+            let params = json!({"points": crate::brushtool::points(&samples)});
+            assert!(crate::ink::defer(&mut app, &ctx, &samples, &params, PaintMode::Normal));
+            let request = stroke_request(&app.s, &params).unwrap();
+            (crate::ink::control_trace_for_tests(app.ink.last_mut().unwrap()), request)
+        };
+        let (first_ready, first) = queue(40.0);
+        let (second_pending, _) = queue(80.0);
+
+        close_for_stuck_surface(&mut app, &ctx);
+        assert!(app.reopen_after_surface_stall.as_ref().unwrap().is_empty());
+        let complete = format::load(&recovery::document_path(&dir, &id)).unwrap();
+        assert_eq!(Session::new(complete.clone()).visible_elements().len(), 2);
+        assert_eq!(app.s.doc, saved, "the checkpoint did not mutate the live document");
+
+        first_ready.send(first.prepare()).unwrap();
+        let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
+            crate::ink::frame(&mut app, ui.ctx());
+            assert_eq!(app.ink.len(), 1);
+            assert_eq!(app.s.visible_elements().len(), 1);
+            crate::autosave::tick(&mut app, ui.ctx());
+        });
+        frame.textures_delta.clear();
+        assert!(app.recovery.doc.graphics_checkpoint(&app.s).is_some(), "confirmed loss can still use the writer");
+        crate::tabs::finish_graphics_checkpoints(&mut app);
+        let recovered = recovery::load(&dir, &id).unwrap().0;
+        assert_eq!(recovery::scan(&dir, None).len(), 1);
+        assert_eq!(format::load(&original).unwrap(), saved);
+        drop(second_pending);
+        drop(app);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(Session::new(recovered.clone()).visible_elements().len(), 2, "both strokes must survive writer shutdown");
+        assert_eq!(recovered, complete);
     }
 
     #[test]
