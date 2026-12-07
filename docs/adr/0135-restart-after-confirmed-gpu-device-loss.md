@@ -25,8 +25,10 @@ through the failed renderer can itself fail, before the existing close-and-reope
   that remain available after the original session releases its resources. A surviving
   document keeps its existing `.lock` file as a recovery marker, even if writing its
   description failed. The exclusive OS lock is released, so the replacement can offer the
-  copy without offering files owned by live sessions. If no description was ever written,
-  Restore opens the recovered work as untitled, so Save asks for a filename.
+  copy without offering files owned by live sessions. Restore verifies the SHA-256 binding
+  between the native recovery document and its description before assigning a Save path.
+  Missing or mismatched descriptions and older copies without a binding restore as untitled,
+  so Save asks for a filename.
   Keep the active tab's completed, deferred Brush strokes (ADR 0129) with its snapshot. Only
   during handoff, replay them in order into the recovery copy using their captured editing
   context. Normal frames keep tracing asynchronously, and the replay needs neither the live

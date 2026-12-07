@@ -22,6 +22,7 @@ use crate::{EngineError, Result, format};
 use anicraft_doc::Document;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -37,6 +38,8 @@ const MAX_ID: usize = 64;
 const MAX_SCAN: usize = 4096;
 /// Largest description file read.
 const MAX_META_BYTES: u64 = 64 * 1024;
+/// An optional first member of the native JSON envelope, ignored by ordinary document readers.
+const DESCRIPTION_DIGEST_PREFIX: &str = "{\"recovery_sha256\":\"";
 
 /// What a recovery file holds, written beside it as `<id>.json`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -72,6 +75,13 @@ impl RecoveryMeta {
             scenes: doc.scenes.len(),
         }
     }
+
+    /// Whether the original was saved after this copy was written.
+    pub fn original_is_newer(&self) -> bool {
+        let Some(o) = &self.original else { return false };
+        let modified = std::fs::metadata(o).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+        modified.is_some_and(|m| m.as_secs() > self.saved_at)
+    }
 }
 
 /// "walk.anicraft" for a saved document, "Untitled" otherwise.
@@ -97,9 +107,7 @@ impl Entry {
     /// The original file changed after this copy was written (saved later, e.g. just before
     /// the crash): restoring must not put the older copy back over it.
     pub fn original_is_newer(&self) -> bool {
-        let Some(o) = &self.meta.original else { return false };
-        let modified = std::fs::metadata(o).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
-        modified.is_some_and(|m| m.as_secs() > self.meta.saved_at)
+        self.meta.original_is_newer()
     }
 
     pub fn to_json(&self) -> Value {
@@ -186,6 +194,19 @@ pub struct WriteStats {
     pub write_ms: f64,
 }
 
+fn description_digest(document_body: &str, description: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(document_body);
+    hash.update([0]); // JSON has no literal NUL, so this separates the two byte strings.
+    hash.update(description);
+    format!("{:x}", hash.finalize())
+}
+
+fn description_matches(document: &str, description: &str) -> bool {
+    let Some((digest, body)) = document.strip_prefix(DESCRIPTION_DIGEST_PREFIX).and_then(|s| s.split_once("\",")) else { return false };
+    digest.len() == 64 && digest == description_digest(body, description)
+}
+
 /// Writes the recovery copy of session `id`: the document, then its description, each atomic.
 pub fn write(dir: &Path, id: &str, doc: &Document, meta: &RecoveryMeta) -> Result<WriteStats> {
     check_id(id)?;
@@ -198,15 +219,20 @@ pub fn write(dir: &Path, id: &str, doc: &Document, meta: &RecoveryMeta) -> Resul
         return Err(EngineError::State(format!("{} is not an autosave; autosave never writes over it", target.display())));
     }
     let t = Instant::now();
-    let json = format::to_json(doc)?;
+    let mut json = format::to_json(doc)?;
+    let mut meta = meta.clone();
+    meta.session = id.to_string();
+    let description = serde_json::to_string_pretty(&meta).map_err(|e| EngineError::Format(e.to_string()));
+    if let Ok(description) = &description {
+        let body = json.strip_prefix('{').ok_or_else(|| EngineError::Format("expected an .anicraft document object".into()))?;
+        let digest = description_digest(body, description);
+        json.replace_range(..1, &format!("{DESCRIPTION_DIGEST_PREFIX}{digest}\","));
+    }
     let serialize_ms = t.elapsed().as_secs_f64() * 1000.0;
     let t = Instant::now();
     std::fs::create_dir_all(dir)?;
     write_atomic(&target, json.as_bytes())?;
-    let mut meta = meta.clone();
-    meta.session = id.to_string();
-    let text = serde_json::to_string_pretty(&meta).map_err(|e| EngineError::Format(e.to_string()))?;
-    write_atomic(&file(dir, id, "json"), text.as_bytes())?;
+    write_atomic(&file(dir, id, "json"), description?.as_bytes())?;
     Ok(WriteStats { bytes: json.len() as u64, serialize_ms, write_ms: t.elapsed().as_secs_f64() * 1000.0 })
 }
 
@@ -242,10 +268,16 @@ pub fn is_live(dir: &Path, id: &str) -> bool {
     }
 }
 
-fn read_meta(dir: &Path, id: &str) -> RecoveryMeta {
+fn read_description(dir: &Path, id: &str) -> Option<String> {
     let path = file(dir, id, "json");
-    let small = std::fs::metadata(&path).is_ok_and(|m| m.len() <= MAX_META_BYTES);
-    let meta = if small { std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<RecoveryMeta>(&t).ok()) } else { None };
+    if std::fs::metadata(&path).ok()?.len() > MAX_META_BYTES {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()
+}
+
+fn parse_description(id: &str, text: Option<&str>) -> RecoveryMeta {
+    let meta = text.and_then(|t| serde_json::from_str::<RecoveryMeta>(t).ok());
     let mut meta = meta.unwrap_or_else(|| RecoveryMeta { name: "Untitled".into(), ..Default::default() });
     meta.session = id.to_string();
     if meta.name.trim().is_empty() {
@@ -253,6 +285,10 @@ fn read_meta(dir: &Path, id: &str) -> RecoveryMeta {
     }
     meta.name = meta.name.chars().take(256).collect();
     meta
+}
+
+fn read_meta(dir: &Path, id: &str) -> RecoveryMeta {
+    parse_description(id, read_description(dir, id).as_deref())
 }
 
 /// Recovery copies in `dir` left by sessions that are no longer running (not `own`), newest
@@ -281,6 +317,11 @@ pub fn scan(dir: &Path, own: Option<&str>) -> Vec<Entry> {
 
 /// The entry for session `id`, if it was left behind.
 pub fn find(dir: &Path, id: &str) -> Result<Entry> {
+    let (document, bytes) = find_document(dir, id)?;
+    Ok(Entry { session: id.to_string(), document, meta: read_meta(dir, id), bytes })
+}
+
+fn find_document(dir: &Path, id: &str) -> Result<(PathBuf, u64)> {
     check_id(id)?;
     if is_live(dir, id) {
         return Err(EngineError::State("that document is open in another AniCraft window; it is still being autosaved there".into()));
@@ -288,7 +329,7 @@ pub fn find(dir: &Path, id: &str) -> Result<Entry> {
     let document = document_path(dir, id);
     let ours = has_recovery_marker(dir, id);
     let bytes = std::fs::symlink_metadata(&document).ok().filter(|m| ours && m.is_file()).ok_or_else(|| EngineError::State(format!("no autosaved document '{id}' in {}", dir.display())))?.len();
-    Ok(Entry { session: id.to_string(), document, meta: read_meta(dir, id), bytes })
+    Ok((document, bytes))
 }
 
 /// Removes lock files of ended sessions that left no recovery copy (sessions that crashed
@@ -306,9 +347,11 @@ pub fn prune(dir: &Path) -> usize {
 
 /// Loads a left-behind recovery copy.
 pub fn load(dir: &Path, id: &str) -> Result<(Document, RecoveryMeta)> {
-    let e = find(dir, id)?;
-    let doc = format::load(&e.document)?;
-    Ok((doc, e.meta))
+    let (path, _) = find_document(dir, id)?;
+    let text = format::read_json(&path)?;
+    let doc = format::from_json(&text)?;
+    let description = read_description(dir, id).filter(|description| description_matches(&text, description));
+    Ok((doc, parse_description(id, description.as_deref())))
 }
 
 /// Deletes a left-behind recovery copy and everything else of its session. Irreversible.
@@ -571,6 +614,7 @@ fn worker(dir: &Path, id: &str, rx: &Receiver<Job>, done: &Sender<Outcome>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Session;
     use anicraft_doc::sample;
 
     fn tmp(name: &str) -> PathBuf {
@@ -599,6 +643,128 @@ mod tests {
         let (stopped, available) = abandoned.flush_for_restart();
         assert!(stopped.is_err() && available, "keep the earlier copy even if the writer stopped");
         assert_eq!(load(&dir, &id).unwrap().0, latest);
+    }
+
+    fn restore_save_as_checkpoint(block_description: bool) -> (Option<PathBuf>, PathBuf) {
+        let root = tmp(if block_description { "save-as-description-error" } else { "save-as-description-success" });
+        let dir = root.join("recovery");
+        let lock = SessionLock::acquire(&dir).unwrap();
+        let id = lock.id().to_owned();
+        let original = root.join("A.anicraft");
+        let renamed = root.join("B.anicraft");
+
+        let mut session = Session::new(sample::demo());
+        session.execute("file.save", &json!({"path": original})).unwrap();
+        let original_bytes = std::fs::read(&original).unwrap();
+        session.execute("doc.set_stage", &json!({"width": session.doc.stage.width + 1})).unwrap();
+        session.execute("file.autosave", &json!({"dir": dir, "session": id})).unwrap();
+        assert_eq!(read_meta(&dir, &id).original.as_deref(), Some(original.as_path()));
+        let earlier_description = std::fs::read(file(&dir, &id, "json")).unwrap();
+
+        session.execute("file.save_as", &json!({"path": renamed})).unwrap();
+        assert!(!session.is_dirty());
+        let renamed_bytes = std::fs::read(&renamed).unwrap();
+        let (job_tx, job_rx) = std::sync::mpsc::channel();
+        let job_tx = Arc::new(job_tx);
+        let (done_tx, done) = std::sync::mpsc::channel();
+        let mut saver = Autosaver { lock: Some(lock), tx: Some(Arc::clone(&job_tx)), done, thread: None, next_tag: 0 };
+        saver.clear();
+
+        session.execute("doc.set_stage", &json!({"width": session.doc.stage.width + 1})).unwrap();
+        assert!(session.is_dirty());
+        let blocked = file(&dir, &id, "json.tmp");
+        let expected_io = block_description.then(|| {
+            std::fs::create_dir(&blocked).unwrap();
+            File::create(&blocked).unwrap_err()
+        });
+
+        // Model a busy writer: the real worker sees both jobs queued before reading either.
+        let (checkpoint_tx, checkpoint_rx) = std::sync::mpsc::channel();
+        let checkpoint_tx = Arc::new(checkpoint_tx);
+        let mut checkpoint = saver.checkpoint(&session.doc, session.path.as_deref()).unwrap();
+        checkpoint.tx = Arc::downgrade(&checkpoint_tx);
+        let (worker_dir, worker_id) = (dir.clone(), id.clone());
+        saver.thread = Some(std::thread::spawn(move || {
+            job_tx.send(checkpoint_rx.recv().unwrap()).unwrap();
+            drop(job_tx);
+            worker(&worker_dir, &worker_id, &job_rx, &done_tx);
+        }));
+        let (result, available) = checkpoint.flush_for_restart();
+        if let Some(expected) = expected_io {
+            let EngineError::Io(actual) = result.unwrap_err() else { panic!("expected the metadata write's I/O error") };
+            assert_eq!(actual.kind(), expected.kind());
+            assert_eq!(actual.raw_os_error(), expected.raw_os_error());
+            assert_eq!(std::fs::read(file(&dir, &id, "json")).unwrap(), earlier_description);
+        } else {
+            result.unwrap();
+        }
+        assert!(available);
+        assert!(scan(&dir, None).is_empty(), "the original session still owns the copy");
+        drop(saver);
+
+        let entries = scan(&dir, None);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].session, id);
+        assert_eq!(load(&dir, &id).unwrap().0, session.doc);
+        let mut restored = Session::new(Document::default());
+        restored.execute("file.recover", &json!({"dir": dir, "session": id})).unwrap();
+        assert_eq!(restored.doc, session.doc);
+        assert!(restored.is_dirty());
+        assert_eq!(std::fs::read(&original).unwrap(), original_bytes);
+        assert_eq!(std::fs::read(&renamed).unwrap(), renamed_bytes);
+        std::fs::remove_dir_all(&root).unwrap();
+        (restored.path, renamed)
+    }
+
+    #[test]
+    fn save_as_checkpoint_restores_the_new_save_target_when_description_is_written() {
+        let (target, renamed) = restore_save_as_checkpoint(false);
+        assert_eq!(target.as_deref(), Some(renamed.as_path()));
+    }
+
+    #[test]
+    fn save_as_checkpoint_does_not_restore_a_stale_save_target_when_description_fails() {
+        let (target, _) = restore_save_as_checkpoint(true);
+        assert_eq!(target.as_deref().and_then(Path::file_name), None, "Restore should ask where to save");
+    }
+
+    #[test]
+    fn identical_artwork_does_not_make_a_stale_save_target_valid() {
+        let dir = tmp("same-artwork-different-path");
+        let id = "same-artwork";
+        let doc = sample::demo();
+        let mut meta = RecoveryMeta::describe(id, &doc, Some(Path::new("A.anicraft")));
+        write(&dir, id, &doc, &meta).unwrap();
+        let sidecar = file(&dir, id, "json");
+        let old_description = std::fs::read(&sidecar).unwrap();
+
+        meta.original = Some(PathBuf::from("B.anicraft"));
+        meta.name = display_name(meta.original.as_deref());
+        write(&dir, id, &doc, &meta).unwrap();
+        std::fs::write(sidecar, old_description).unwrap();
+        let (restored, description) = load(&dir, id).unwrap();
+        assert_eq!(restored, doc);
+        assert!(description.original.is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_recovery_copy_restores_without_a_save_target() {
+        let dir = tmp("legacy-description");
+        let id = "legacy";
+        std::fs::create_dir_all(&dir).unwrap();
+        let doc = sample::demo();
+        format::save(&doc, &document_path(&dir, id)).unwrap();
+        let description = RecoveryMeta::describe(id, &doc, Some(Path::new("legacy-original.anicraft")));
+        std::fs::write(file(&dir, id, "json"), serde_json::to_string(&description).unwrap()).unwrap();
+
+        assert_eq!(scan(&dir, None).len(), 1, "the legacy description still marks a recovery copy");
+        let mut restored = Session::default();
+        restored.execute("file.recover", &json!({"dir": dir, "session": id})).unwrap();
+        assert_eq!(restored.doc, doc);
+        assert!(restored.path.is_none());
+        assert!(restored.is_dirty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -705,6 +871,10 @@ mod tests {
         let (restored, meta) = load(&dir, &id).unwrap();
         assert_eq!(restored, edited);
         assert!(meta.original.is_none(), "a missing description cannot associate a save target");
+        let mut session = Session::default();
+        session.execute("file.recover", &json!({"dir": dir, "session": id})).unwrap();
+        assert!(session.path.is_none() && session.is_dirty());
+        assert_eq!(session.doc, edited);
         #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;
