@@ -5178,9 +5178,13 @@ pub(crate) fn open_in_system(path: &std::path::Path) -> Result<(), String> {
 }
 
 impl eframe::App for App {
-    /// Screenshots only: a click where `shot_click` says, pressed and released over two frames
-    /// before they begin, as a person's would be, then a scroll to the end of what it opened.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // Native focus loss does not send a click outside the menu.
+        if raw.events.iter().any(|event| matches!(event, egui::Event::WindowFocused(false))) {
+            egui::Popup::close_all(ctx);
+        }
+
+        // For screenshots, press and release at shot_click, then scroll to the end of the menu.
         let Some(at) = self.shot_click.get() else { return };
         // Press, release, then scroll what opened to its end (a menu's last items).
         self.shot_step += 1;
