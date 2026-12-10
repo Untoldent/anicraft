@@ -748,7 +748,7 @@ fn move_tab(app: &mut App, from: usize, to: usize) {
 }
 
 /// What the bar asks for this frame.
-enum Act {
+pub(crate) enum Act {
     Show(u64),
     Close(u64),
     CloseOthers(u64),
@@ -786,7 +786,7 @@ const TAG_GAP: f32 = 6.0;
 /// The document tabs, above the edit bar: one per open document, with a dot while it has
 /// unsaved changes and a button to close it. Click shows a document, middle click closes it,
 /// a drag moves the tab, right-click has Close, Close Others, Close All and where the file is.
-pub fn bar(app: &mut App, ui: &mut egui::Ui) {
+pub(crate) fn bar(app: &mut App, ui: &mut egui::Ui) -> Vec<Act> {
     let tabs = infos(app);
     let full = ui.max_rect();
     let mut acts: Vec<Act> = Vec::new();
@@ -935,6 +935,13 @@ pub fn bar(app: &mut App, ui: &mut egui::Ui) {
         }
     });
     app.tabs.rects = rects;
+    acts
+}
+
+pub(crate) fn apply_bar_actions(app: &mut App, ctx: &egui::Context, acts: Vec<Act>) {
+    if !acts.is_empty() {
+        ctx.request_repaint();
+    }
     for act in acts {
         match act {
             Act::Show(id) => {

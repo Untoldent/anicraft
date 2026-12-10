@@ -390,13 +390,16 @@ pub fn remember(app: &mut App) {
 // ----- the workspace ------------------------------------------------------------------------------
 
 /// The tools, the docks and the stage, and a dragged tab's drop target over them.
-pub fn workspace(app: &mut App, ui: &mut egui::Ui) {
+pub fn workspace(app: &mut App, ui: &mut egui::Ui) -> Vec<crate::tabs::Act> {
     let ctx = ui.ctx().clone();
     // Docks start at their usual size, but never take most of a small window or a large
     // interface scale (200 % on a laptop leaves under 1000 × 600 points), and the stage always
     // keeps room when the scale goes up later.
     let room = ui.available_rect_before_wrap();
-    let room = vec2(room.width(), room.height());
+    let edit_bar_height = theme::TARGET + 8.0;
+    let stage_header_height = crate::tabs::BAR_HEIGHT + edit_bar_height;
+    // Budget the docks as before, reserving the headers' height for the Stage.
+    let room = vec2(room.width(), (room.height() - stage_header_height).max(0.0));
     let (dock_w, dock_h) = ((room.x * 0.3).clamp(220.0, 292.0), (room.y * 0.42).clamp(200.0, 292.0));
     let layout = app.dock.clone();
     // Floating windows inside the editor were drawn after the docks last frame: keep them as
@@ -416,7 +419,19 @@ pub fn workspace(app: &mut App, ui: &mut egui::Ui) {
             continue;
         }
         let id = Id::unique(("dock_zone", side, app.dock_view.epoch));
-        let (auto, max, min) = if side.stacks() { (dock_w, (room.x * 0.5).max(MIN_SIDE + 20.0), MIN_SIDE) } else { (dock_h, (room.y * 0.6).max(200.0), MIN_ROW) };
+        let (auto, max, min) = if side.stacks() {
+            (dock_w, (room.x * 0.5).max(MIN_SIDE + 20.0), MIN_SIDE)
+        } else {
+            // The bottom dock is placed first. Leave room for the top dock, if any, and
+            // keep the Stage headers and a canvas strip usable on short, scaled windows.
+            let top_min = if side == Side::Bottom && !layout.top.groups.is_empty() {
+                if layout.top.collapsed { STRIP } else { MIN_ROW }
+            } else {
+                0.0
+            };
+            let available = ui.available_height() - top_min - stage_header_height - theme::TARGET;
+            (dock_h, available.clamp(MIN_ROW, (room.y * 0.6).max(200.0)), MIN_ROW)
+        };
         let size = zone.size.unwrap_or(auto).clamp(min, max);
         let panel = match side {
             Side::Left => egui::Panel::left(id),
@@ -440,8 +455,26 @@ pub fn workspace(app: &mut App, ui: &mut egui::Ui) {
         };
         a11y::name_resize(&ctx, resize, name);
     }
-    let stage = egui::CentralPanel::default().frame(egui::Frame::NONE.fill(T.pasteboard)).show(ui, |ui| crate::stage::show(app, ui));
-    app.dock_view.stage = Some(stage.response.rect);
+    let stage_region = ui.available_rect_before_wrap();
+    let stage = egui::CentralPanel::default().frame(egui::Frame::NONE.fill(T.pasteboard)).show(ui, |ui| {
+        let tabs = egui::Panel::top("stage_document_tabs").exact_size(crate::tabs::BAR_HEIGHT)
+            .frame(egui::Frame::NONE.fill(T.chrome)).show(ui, |ui| crate::tabs::bar(app, ui)).inner;
+        let frame = egui::Frame::NONE.fill(T.panel).inner_margin(egui::Margin::symmetric(8, 2));
+        egui::Panel::top("stage_edit_bar").exact_size(edit_bar_height).frame(frame).show(ui, |ui| {
+            if app.s.array_preview_active() {
+                crate::array_panel::edit_bar(app, ui);
+            } else {
+                crate::panels::edit_bar(app, ui);
+            }
+        });
+        let drawable = ui.available_rect_before_wrap().intersect(stage_region);
+        let mut canvas_ui = ui.new_child(egui::UiBuilder::new().id_salt("stage_canvas").max_rect(drawable));
+        canvas_ui.shrink_clip_rect(drawable);
+        crate::stage::show(app, &mut canvas_ui);
+        tabs
+    });
+    // Drop bands and flyouts use the whole central region, including its header.
+    app.dock_view.stage = Some(stage_region);
     app.dock_view.origin_from(&ctx);
     flyout(app, &ctx, (dock_w, dock_h), &layout, &mut acts);
     drag_and_drop(app, &ctx, &mut acts);
@@ -451,6 +484,7 @@ pub fn workspace(app: &mut App, ui: &mut egui::Ui) {
     let mut order = vec![Region::Stage];
     order.extend(app.dock.order().into_iter().filter(|p| inside || !app.dock.is_floating(*p)).map(region));
     a11y::set_order(&ctx, order);
+    stage.inner
 }
 
 impl DockView {
@@ -1678,6 +1712,110 @@ mod tests {
         // Its groups: four on the right, one below the stage.
         let sides: Vec<Over> = app.dock_view.drawn.iter().map(|d| d.over).collect();
         assert_eq!(sides, vec![Over::Group(Side::Right), Over::Group(Side::Right), Over::Group(Side::Right), Over::Group(Side::Right), Over::Group(Side::Bottom)]);
+    }
+
+    #[test]
+    fn stage_headers_and_canvas_stay_inside_the_docks() {
+        use egui::accesskit::Role;
+        for (tools, top, scale) in [
+            (Side::Left, &[][..], 1.0),
+            (Side::Right, &[Panel::Timeline][..], 1.0),
+            (Side::Top, &[Panel::Library, Panel::Timeline][..], 1.0),
+            (Side::Bottom, &[Panel::Properties][..], 2.0),
+        ] {
+            let (mut app, ctx) = app();
+            app.prefs.ui_scale = scale;
+            app.apply_prefs(&ctx);
+            app.dock.tools_bar = Some(tools);
+            for &panel in top {
+                app.dock.move_to(panel, Target::Split { side: Side::Top, before: None });
+            }
+            if top.len() > 1 {
+                let outer = app.s.doc.library[0].id.0;
+                let inner = app.s.doc.library[1].id.0;
+                assert!(app.run("symbol.edit", serde_json::json!({ "symbol": outer })).is_some());
+                assert!(app.run("library.place", serde_json::json!({ "symbol": inner })).is_some());
+                assert!(app.run("symbol.edit", serde_json::json!({})).is_some());
+                assert_eq!(app.s.editing.len(), 2);
+            }
+            ctx.enable_accesskit();
+            let mut tree = None;
+            for _ in 0..4 {
+                let mut input = input(Vec::new());
+                input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1100.0) / scale));
+                let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+                out.textures_delta.clear();
+                tree = out.platform_output.accesskit_update;
+            }
+            let region = app.dock_view.stage.expect("Stage region");
+            let tabs = app.tabs.rects[0].1;
+            let canvas = app.stage_cache.canvas;
+            assert_eq!(tabs.left_top(), region.left_top());
+            assert!(region.contains_rect(canvas) && canvas.top() > tabs.bottom(), "{tools:?}, {top:?}, scale {scale}: region {region:?}, tabs {tabs:?}, canvas {canvas:?}");
+            assert!(canvas.height() > 10.0 && canvas.width() > 10.0);
+            for dock in app.dock_view.drawn.iter().filter(|d| matches!(d.over, Over::Group(Side::Top))) {
+                assert!(dock.rect.bottom() <= tabs.top());
+            }
+            let nodes = tree.expect("accessibility tree").nodes;
+            assert!(nodes.iter().any(|(_, n)| n.role() == Role::Tab && n.is_selected() == Some(true)));
+            if top.len() > 1 {
+                let outer = app.s.doc.library[0].name.as_str();
+                assert!(nodes.iter().any(|(_, n)| n.role() == Role::Link && n.label() == Some(outer)));
+            }
+            for name in ["Scene", "Zoom", "Zoom presets", "Onion skin"] {
+                let bounds = nodes.iter().find_map(|(_, n)| (n.label() == Some(name)).then(|| n.bounds()).flatten())
+                    .unwrap_or_else(|| panic!("Missing bounds for {name}"));
+                assert!(bounds.y0 as f32 >= tabs.bottom() && bounds.y1 as f32 <= canvas.top(), "{name}: {bounds:?}");
+                assert!(bounds.x0 as f32 >= region.left() && bounds.x1 as f32 <= region.right(), "{name}: {bounds:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn array_preview_replaces_the_stage_breadcrumbs_and_can_reveal_its_panel() {
+        let (mut app, ctx) = app();
+        crate::array_panel::screenshot(&mut app, "array");
+        assert!(app.s.array_preview_active());
+        apply(&mut app, vec![Act::Close(Panel::Array)]);
+        ctx.enable_accesskit();
+        settle(&ctx, &mut app);
+        let mut out = ctx.run_ui(input(Vec::new()), |ui| app.frame(ui));
+        out.textures_delta.clear();
+        let nodes = out.platform_output.accesskit_update.expect("accessibility tree").nodes;
+        assert!(!nodes.iter().any(|(_, n)| n.label() == Some("Scene")));
+        let show = nodes.iter().find(|(_, n)| n.label() == Some("Show Array"))
+            .and_then(|(_, n)| n.bounds()).expect("Show Array button");
+        let at = pos2(((show.x0 + show.x1) / 2.0) as f32, ((show.y0 + show.y1) / 2.0) as f32);
+        let stage = app.dock_view.stage.expect("Stage region");
+        assert!(stage.contains(at) && at.y < app.stage_cache.canvas.top());
+        click(&ctx, &mut app, at);
+        assert!(app.panel_visible(Panel::Array) && app.s.array_preview_active());
+    }
+
+    #[test]
+    fn clicking_a_stage_document_tab_repaints_and_restores_the_document_view() {
+        let (mut app, ctx) = app();
+        crate::tabs::sample(&mut app);
+        settle(&ctx, &mut app);
+        let first = app.tabs.rects[0];
+        let last = *app.tabs.rects.last().expect("active tab");
+        let center = |tab: (u64, Rect)| tab.1.left_center() + vec2(16.0, 0.0);
+        let zoom = app.view.zoom;
+        let pan = vec2(43.0, -19.0);
+        app.view.pan = pan;
+        app.view.fit = false;
+        let at = center(first);
+        frame(&ctx, &mut app, pointer(at, None));
+        frame(&ctx, &mut app, pointer(at, Some(true)));
+        let mut out = ctx.run_ui(input(pointer(at, Some(false))), |ui| app.frame(ui));
+        out.textures_delta.clear();
+        assert!(crate::tabs::infos(&app)[0].active);
+        assert_eq!(out.viewport_output[&egui::ViewportId::ROOT].repaint_delay, std::time::Duration::ZERO);
+        settle(&ctx, &mut app);
+        click(&ctx, &mut app, center(last));
+        assert!(crate::tabs::infos(&app).last().expect("active tab").active);
+        assert_eq!(app.view.zoom, zoom);
+        assert_eq!(app.view.pan, pan);
     }
 
     #[test]
