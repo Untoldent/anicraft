@@ -516,6 +516,32 @@ fn tabs_are_clicked_closed_with_the_middle_button_and_switched_with_the_keys() {
 }
 
 #[test]
+fn deferred_tab_moves_follow_document_ids_after_a_close() {
+    for closed in 0..3 {
+        let (ctx, mut app) = app();
+        three(&mut app);
+        app.perform("file.new", json!({"width": 900, "height": 600}));
+        let ids: Vec<_> = infos(&app).iter().map(|tab| tab.id).collect();
+        let queued = Act::Move { dragged: ids[1], neighbor: ids[2] };
+        app.s.mark_saved();
+        assert!(activate_id(&mut app, ids[closed]));
+        app.s.mark_saved();
+        assert!(close_now(&mut app, ids[closed]));
+        let active = app.tabs.slots[app.tabs.active].id;
+
+        apply_bar_actions(&mut app, &ctx, vec![queued]);
+
+        let expected = match closed {
+            0 => [ids[2], ids[1], ids[3]],
+            1 => [ids[0], ids[2], ids[3]],
+            _ => [ids[0], ids[1], ids[3]],
+        };
+        assert_eq!(infos(&app).iter().map(|tab| tab.id).collect::<Vec<_>>(), expected);
+        assert_eq!(app.tabs.slots[app.tabs.active].id, active);
+    }
+}
+
+#[test]
 fn a_dragged_tab_changes_places_and_the_shown_document_stays_shown() {
     let (ctx, mut app) = app();
     three(&mut app);

@@ -754,7 +754,7 @@ pub(crate) enum Act {
     CloseOthers(u64),
     CloseAll,
     Reveal(PathBuf),
-    Move(usize, usize),
+    Move { dragged: u64, neighbor: u64 },
 }
 
 /// `name` in one line no wider than `width`, cut with an ellipsis.
@@ -927,9 +927,9 @@ pub(crate) fn bar(app: &mut App, ui: &mut egui::Ui) -> Vec<Act> {
             } else if let (Some(at), Some(from)) = (pointer, tabs.iter().position(|t| t.id == id)) {
                 let mid = |i: usize| rects.get(i).map(|(_, r): &(u64, Rect)| r.center().x);
                 if from > 0 && mid(from - 1).is_some_and(|m| at.x < m) {
-                    acts.push(Act::Move(from, from - 1));
+                    acts.push(Act::Move { dragged: id, neighbor: tabs[from - 1].id });
                 } else if mid(from + 1).is_some_and(|m| at.x > m) {
-                    acts.push(Act::Move(from, from + 1));
+                    acts.push(Act::Move { dragged: id, neighbor: tabs[from + 1].id });
                 }
             }
         }
@@ -950,7 +950,11 @@ pub(crate) fn apply_bar_actions(app: &mut App, ctx: &egui::Context, acts: Vec<Ac
             Act::Close(id) => close(app, vec![id]),
             Act::CloseOthers(id) => close_others(app, id),
             Act::CloseAll => close_all(app),
-            Act::Move(from, to) => move_tab(app, from, to),
+            Act::Move { dragged, neighbor } => {
+                if let (Some(from), Some(to)) = (app.tabs.index_of(dragged), app.tabs.index_of(neighbor)) {
+                    move_tab(app, from, to);
+                }
+            }
             Act::Reveal(path) => match platform::reveal_in_folder(&path) {
                 Ok(()) => app.status_ok(tr!("Shown in your system's file viewer")),
                 Err(e) => app.status_err(e),

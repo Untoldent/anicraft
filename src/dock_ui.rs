@@ -409,6 +409,13 @@ pub fn workspace(app: &mut App, ui: &mut egui::Ui) -> Vec<crate::tabs::Act> {
     if let Some(side) = layout.tools_bar {
         tools_bar(app, ui, side, &layout, &mut acts);
     }
+    let rows = [&layout.bottom, &layout.top].into_iter().filter(|zone| !zone.groups.is_empty());
+    let (strips, expanded) = rows.fold((0, 0), |(strips, expanded), zone| {
+        (strips + usize::from(zone.collapsed), expanded + usize::from(!zone.collapsed))
+    });
+    let stage_min = stage_header_height + theme::TARGET;
+    let row_budget = (ui.available_height() - strips as f32 * STRIP - stage_min).max(0.0);
+    let row_min = (row_budget / expanded.max(1) as f32).min(MIN_ROW);
     for side in [Side::Left, Side::Right, Side::Bottom, Side::Top] {
         let zone = layout.zone(side);
         if zone.groups.is_empty() {
@@ -419,18 +426,21 @@ pub fn workspace(app: &mut App, ui: &mut egui::Ui) -> Vec<crate::tabs::Act> {
             continue;
         }
         let id = Id::unique(("dock_zone", side, app.dock_view.epoch));
+        // Keep egui's remembered normal size separate from the temporary compressed layout.
+        let compressed = !side.stacks() && row_min < MIN_ROW;
+        let id = if compressed { id.with("compressed") } else { id };
         let (auto, max, min) = if side.stacks() {
             (dock_w, (room.x * 0.5).max(MIN_SIDE + 20.0), MIN_SIDE)
         } else {
             // The bottom dock is placed first. Leave room for the top dock, if any, and
             // keep the Stage headers and a canvas strip usable on short, scaled windows.
             let top_min = if side == Side::Bottom && !layout.top.groups.is_empty() {
-                if layout.top.collapsed { STRIP } else { MIN_ROW }
+                if layout.top.collapsed { STRIP } else { row_min }
             } else {
                 0.0
             };
-            let available = ui.available_height() - top_min - stage_header_height - theme::TARGET;
-            (dock_h, available.clamp(MIN_ROW, (room.y * 0.6).max(200.0)), MIN_ROW)
+            let available = ui.available_height() - top_min - stage_min;
+            (dock_h, available.clamp(row_min, (room.y * 0.6).max(200.0)), row_min)
         };
         let size = zone.size.unwrap_or(auto).clamp(min, max);
         let panel = match side {
@@ -439,10 +449,10 @@ pub fn workspace(app: &mut App, ui: &mut egui::Ui) -> Vec<crate::tabs::Act> {
             Side::Top => egui::Panel::top(id),
             Side::Bottom => egui::Panel::bottom(id),
         };
-        let shown = panel.resizable(true).default_size(size).size_range(min..=max).frame(egui::Frame::NONE.fill(T.panel)).show(ui, |ui| zone_ui(app, ui, side, &zone.groups, &layout, &mut acts));
+        let shown = panel.resizable(!compressed).default_size(size).size_range(min..=max).frame(egui::Frame::NONE.fill(T.panel)).show(ui, |ui| zone_ui(app, ui, side, &zone.groups, &layout, &mut acts));
         // egui 0.37 salts a panel's id with the parent Ui's scope, and its resize handle with that.
         let resize = ui.scope_id().with(id).with("__resize");
-        if ctx.is_being_dragged(resize) {
+        if !compressed && ctx.is_being_dragged(resize) {
             let r = shown.response.rect;
             app.dock.zone_mut(side).size = Some((if side.stacks() { r.width() } else { r.height() }).round());
             app.dock_changed();
@@ -453,7 +463,9 @@ pub fn workspace(app: &mut App, ui: &mut egui::Ui) -> Vec<crate::tabs::Act> {
             Side::Top => tr!("Resize the dock above the stage"),
             Side::Bottom => tr!("Resize the dock below the stage"),
         };
-        a11y::name_resize(&ctx, resize, name);
+        if !compressed {
+            a11y::name_resize(&ctx, resize, name);
+        }
     }
     let stage_region = ui.available_rect_before_wrap();
     let stage = egui::CentralPanel::default().frame(egui::Frame::NONE.fill(T.pasteboard)).show(ui, |ui| {
@@ -1769,6 +1781,54 @@ mod tests {
                 assert!(bounds.x0 as f32 >= region.left() && bounds.x1 as f32 <= region.right(), "{name}: {bounds:?}");
             }
         }
+    }
+
+    #[test]
+    fn short_workspaces_reserve_stage_space_without_saving_compressed_docks() {
+        let (mut app, ctx) = app();
+        app.dock.move_to(Panel::Properties, Target::Split { side: Side::Top, before: None });
+        app.dock.top.size = Some(145.0);
+        app.dock.bottom.size = Some(155.0);
+        let layout = app.dock.clone();
+        app.prefs.ui_scale = 2.0;
+        app.apply_prefs(&ctx);
+        ctx.enable_accesskit();
+        let render = |app: &mut App, height| {
+            let mut nodes = Vec::new();
+            for _ in 0..4 {
+                let mut raw = input(Vec::new());
+                raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, height)));
+                let mut out = ctx.run_ui(raw, |ui| app.frame(ui));
+                out.textures_delta.clear();
+                nodes = out.platform_output.accesskit_update.expect("accessibility tree").nodes;
+            }
+            nodes
+        };
+        let row_heights = |app: &App| [Side::Top, Side::Bottom].map(|side| {
+            drawn(app, Over::Group(side)).expect("dock group").rect.height()
+        });
+
+        render(&mut app, 650.0);
+        let normal = row_heights(&app);
+        assert!(normal.into_iter().all(|height| height >= MIN_ROW));
+
+        let nodes = render(&mut app, 310.0);
+        let stage = app.dock_view.stage.expect("Stage region");
+        let canvas = app.stage_cache.canvas;
+        let tabs = app.tabs.rects[0].1;
+        assert!(stage.contains_rect(tabs) && stage.contains_rect(canvas));
+        assert!(canvas.height() >= theme::TARGET - 2.0, "{canvas:?}");
+        for name in ["Scene", "Zoom presets"] {
+            let bounds = nodes.iter().find(|(_, node)| node.label() == Some(name))
+                .and_then(|(_, node)| node.bounds()).expect("edit-bar control bounds");
+            assert!(bounds.y0 as f32 >= tabs.bottom() && bounds.y1 as f32 <= canvas.top(), "{name}: {bounds:?}");
+        }
+        assert!(row_heights(&app).into_iter().all(|height| height < MIN_ROW));
+        assert_eq!(app.dock, layout);
+
+        render(&mut app, 650.0);
+        assert_eq!(row_heights(&app), normal);
+        assert_eq!(app.dock, layout);
     }
 
     #[test]
