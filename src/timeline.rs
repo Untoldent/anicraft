@@ -1797,9 +1797,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     {
         painter.rect_filled(footer, 0.0, T.panel_alt);
         painter.line_segment([footer.left_top(), footer.right_top()], Stroke::new(1.0, T.border));
-        // Icon buttons only (as the timeline header since #256), so they fit the layer column
-        // at any size and in any language: New Layer and Delete on the left as in Animate, New
-        // Folder, Up and Down on the right. Each is named by its tooltip for screen readers.
+        // Creation and deletion on the left, layer ordering on the right.
         let footer_button = |ui: &mut egui::Ui, icon: Icon, tip: &str, enabled: bool| -> bool {
             let (r, resp) = ui.allocate_exact_size(vec2(TARGET, TARGET), if enabled { Sense::click() } else { Sense::hover() });
             if enabled && resp.hovered() {
@@ -1816,20 +1814,26 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             a11y::control(ui, &resp, Role::Button, tip, None);
             resp.on_hover_text(tip).clicked()
         };
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(footer.shrink2(vec2(6.0, 4.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        child.spacing_mut().item_spacing.x = 2.0;
+        let gap = 2.0;
+        // At the narrowest width, keep all five targets and a gap between the groups.
+        let required = 5.0 * TARGET + 5.0 * gap;
+        let inset = ((footer.width() - required) * 0.5).clamp(0.0, 6.0);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(footer.shrink2(vec2(inset, 4.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        child.spacing_mut().item_spacing.x = gap;
         if footer_button(&mut child, Icon::Plus, tr!("New layer"), true) {
             app.run("layer.new", json!({}));
+        }
+        if footer_button(&mut child, Icon::FolderPlus, tr!("New folder above the active layer (several selected layers go into it)"), true) {
+            app.request("layer.new_folder", json!({}));
         }
         if footer_button(&mut child, Icon::Trash, tr!("Delete layer"), layers.len() > 1) {
             app.request("layer.delete", json!({}));
         }
         child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.spacing_mut().item_spacing.x = gap;
             for (icon, id, tip) in [
                 (Icon::ChevronDown, "layer.move_down", tr!("Move layer down")),
                 (Icon::ChevronUp, "layer.move_up", tr!("Move layer up")),
-                (Icon::FolderPlus, "layer.new_folder", tr!("New folder above the active layer (several selected layers go into it)")),
             ] {
                 if footer_button(ui, icon, tip, true) {
                     app.request(id, json!({}));
