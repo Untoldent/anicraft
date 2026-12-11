@@ -57,11 +57,7 @@ pub fn sync(app: &mut App) {
         return;
     }
     app.prefs.brushes = app.s.brushes.clone();
-    if app.shot.is_none()
-        && let Err(e) = app.prefs.save()
-    {
-        app.status_err(tr!("Could not save preferences: {e}", e = e));
-    }
+    app.save_prefs();
 }
 
 /// Every brush the library shows: `(name to show, preset, built-in key)`.

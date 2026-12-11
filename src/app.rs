@@ -685,6 +685,7 @@ pub struct App {
     #[cfg(not(target_arch = "wasm32"))]
     file_dialog: Option<(&'static str, &'static str, platform::FileAnswer)>,
     pub prefs: prefs::Prefs,
+    saved_tool_faces: crate::tool_flyouts::Faces,
     pub show_prefs: bool,
     /// This copy as an AppImage, and its applications menu entry (ADR 0094); `None` elsewhere.
     pub desktop: Option<crate::desktop_ui::Desktop>,
@@ -1027,6 +1028,7 @@ impl App {
             file_request: None,
             #[cfg(not(target_arch = "wasm32"))]
             file_dialog: None,
+            saved_tool_faces: prefs.tool_faces.clone(),
             prefs,
             show_prefs: false,
             desktop: None,
@@ -1447,19 +1449,17 @@ impl App {
         keys
     }
 
-    /// Set the editing tool. Only actual tool choices update the toolbar's remembered faces.
-    pub(crate) fn choose_tool(&mut self, tool: Tool) {
+    /// Set the editing tool and remember explicit choices. False means saving failed; the tool still changes.
+    pub(crate) fn choose_tool(&mut self, tool: Tool) -> bool {
         self.tool = tool;
-        if crate::tool_flyouts::remember(&mut self.prefs.tool_faces, tool) {
-            self.save_prefs();
-        }
+        let Some(slot) = crate::tool_flyouts::remember(&mut self.prefs.tool_faces, tool) else { return true };
+        self.prefs.tool_faces.get(slot) == self.saved_tool_faces.get(slot) || self.save_prefs()
     }
 
     pub(crate) fn keyboard_tool(&mut self, ctx: &egui::Context, tool: Tool) {
         let changed = self.tool != tool;
         self.tool_flyout.finish_choice(ctx);
-        self.choose_tool(tool);
-        if changed && !self.status.as_ref().is_some_and(|status| status.error) {
+        if self.choose_tool(tool) && changed {
             self.status_ok(tr!("{tool} tool selected", tool = crate::i18n::t(tool.label())));
         }
     }
@@ -1472,6 +1472,7 @@ impl App {
             self.status_err(tr!("Could not save preferences: {e}", e = e));
             return false;
         }
+        self.saved_tool_faces.clone_from(&self.prefs.tool_faces);
         true
     }
 
@@ -1488,11 +1489,7 @@ impl App {
         }
         self.prefs = p;
         self.apply_prefs(ctx);
-        if self.shot.is_none()
-            && let Err(e) = self.prefs.save()
-        {
-            self.status_err(tr!("Could not save preferences: {e}", e = e));
-        }
+        self.save_prefs();
     }
 
     /// Presses `keys` once the window has settled, a few frames apart.
@@ -4813,15 +4810,14 @@ impl App {
         // layer (Up, Down) instead of nudging artwork (ADR 0064).
         let on_timeline = surface_focused && crate::a11y::focused_region(ctx) == Some(crate::a11y::Region::Timeline);
         let (mut frame_step, mut layer_step, mut layer_extend) = (0i64, 0i64, 0i64);
+        // Read popup focus before borrowing input mutably.
+        let reserved = self.tool_flyout.reserved_shortcuts(ctx);
         ctx.input_mut(|i| {
             for (m, k, id) in &self.shortcuts {
-                if tool_menu_open && crate::tool_flyouts::menu_navigation_key(*k) {
-                    continue;
-                }
                 if stop_has_focus && !m.any() && matches!(k, Key::Delete | Key::Backspace) {
                     continue;
                 }
-                if i.consume_key(*m, *k) {
+                if crate::tool_flyouts::consume_shortcut(i, *m, *k, &reserved) {
                     fire.push(id);
                 }
             }
@@ -5365,7 +5361,7 @@ impl App {
         }
         self.view.sync_display_scale(ctx.pixels_per_point());
         self.press_scripted_key(&ctx);
-        let cancel_tools = self.modal_open() || self.dock_view.drag.is_some() || !self.panel_visible(crate::dock::Panel::Tools);
+        let cancel_tools = self.modal_open() || self.s.array_preview_active() || self.dock_view.drag.is_some() || !self.panel_visible(crate::dock::Panel::Tools);
         self.tool_flyout.prepare(&ctx, cancel_tools);
         if !self.tool_flyout.dismissed_here(&ctx) {
             crate::array_panel::escape(self, &ctx);

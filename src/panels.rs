@@ -1720,8 +1720,9 @@ fn text_path_rows(app: &mut App, ui: &mut egui::Ui, e: &anicraft_engine::doc::El
     row_prose(ui, tr!("Shape"), |ui| {
         let on_tool = app.tool == crate::app::Tool::Subselect;
         let key = app.keymap.primary("tool.subselection").map(crate::platform::shortcut_label).unwrap_or_default();
-        if ui.selectable_label(on_tool, tr!("Edit Path")).on_hover_text(tr!("Reshape the path with the Subselection tool ({key}): drag its points and handles, double-click it to add a point; the text follows", key = key)).clicked() && !on_tool {
-            app.choose_tool(crate::app::Tool::Subselect);
+        if ui.selectable_label(on_tool, tr!("Edit Path")).on_hover_text(tr!("Reshape the path with the Subselection tool ({key}): drag its points and handles, double-click it to add a point; the text follows", key = key)).clicked()
+            && !on_tool && app.choose_tool(crate::app::Tool::Subselect)
+        {
             app.status_ok(tr!("Drag the path's points to reshape it; the text follows."));
         }
     });
@@ -1902,11 +1903,7 @@ pub fn sync_filter_presets(app: &mut App) {
     }
     app.prefs.filter_presets = app.s.filter_presets.clone();
     app.prefs.filter_presets_hidden = app.s.filter_presets.hidden().to_vec();
-    if app.shot.is_none()
-        && let Err(e) = app.prefs.save()
-    {
-        app.status_err(tr!("Could not save preferences: {e}", e = e));
-    }
+    app.save_prefs();
 }
 
 /// What the filter list was asked to do this frame (done after drawing it), each one command.

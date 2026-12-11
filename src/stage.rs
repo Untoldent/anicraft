@@ -579,7 +579,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             rotate_cursor(&ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("stage_cursor"))), p, p - centre);
         }
     }
-    if let Some(picker) = picker {
+    if !tool_menu && let Some(picker) = picker {
         crate::erasertool::picker_dropper(app, ui, &resp, picker, pointer.map(|p| (p, to_v(to_stage(p)))), zoom);
     }
 
@@ -588,7 +588,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         app.timeline_focus = false;
     }
     if !array_active && app.tool == Tool::Pen && !panning && !paused {
-        crate::pathtools::pen_input(app, ui, &resp, xf);
+        crate::pathtools::pen_input(app, ui, &resp, xf, tool_menu || picker.is_some());
     }
 
     if resp.drag_started() {

@@ -282,7 +282,11 @@ impl App {
 
     /// Keeps the arrangement as the current workspace's, to be saved.
     pub fn dock_changed(&mut self) {
-        self.tool_flyout.reset();
+        self.tool_flyout.cancel();
+        self.keep_dock_layout();
+    }
+
+    fn keep_dock_layout(&mut self) {
         self.prefs.workspaces.keep(&self.dock);
         self.dock_view.save = true;
     }
@@ -362,11 +366,7 @@ pub fn save_when_settled(app: &mut App, ctx: &egui::Context) {
         return;
     }
     app.dock_view.save = false;
-    if app.shot.is_none()
-        && let Err(e) = app.prefs.save()
-    {
-        app.status_err(tr!("Could not save preferences: {e}", e = e));
-    }
+    app.save_prefs();
 }
 
 /// When AniCraft quits: where the windows of their own are, into the preferences.
@@ -1323,6 +1323,7 @@ pub(crate) fn apply(app: &mut App, acts: Vec<Act>) {
         return;
     }
     let mut changed = false;
+    let mut placed = false;
     for act in acts {
         match act {
             Act::Show(p) => {
@@ -1392,7 +1393,7 @@ pub(crate) fn apply(app: &mut App, acts: Vec<Act>) {
                 if let Some(f) = app.dock.window(id).and_then(|i| app.dock.floating.get_mut(i)) {
                     f.at = Some(at);
                     f.size = size;
-                    changed = true;
+                    placed = true;
                 }
             }
             Act::Collapse(side, on) => {
@@ -1420,6 +1421,8 @@ pub(crate) fn apply(app: &mut App, acts: Vec<Act>) {
     }
     if changed {
         app.dock_changed();
+    } else if placed {
+        app.keep_dock_layout();
     }
 }
 

@@ -46,13 +46,16 @@ impl Slot {
     }
 }
 
-pub(crate) fn remember(faces: &mut Faces, tool: Tool) -> bool {
-    let Some(slot) = SLOTS.iter().find(|s| s.tools.len() > 1 && s.tools.contains(&tool)) else { return false };
-    if slot.face(faces) == tool {
-        return false;
+pub(crate) fn remember(faces: &mut Faces, tool: Tool) -> Option<&'static str> {
+    let slot = SLOTS.iter().find(|s| s.tools.len() > 1 && s.tools.contains(&tool))?;
+    if slot.face(faces) != tool {
+        if tool == slot.tools[0] {
+            faces.remove(slot.id);
+        } else {
+            faces.insert(slot.id.to_owned(), keymap::tool_id(tool).to_owned());
+        }
     }
-    faces.insert(slot.id.to_owned(), keymap::tool_id(tool).to_owned());
-    true
+    Some(slot.id)
 }
 
 /// Skip malformed entries independently so valid faces and other settings survive.
@@ -65,9 +68,39 @@ pub(crate) fn read_faces<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Faces
     }).collect())
 }
 
-/// Keys the popup itself handles before the app's customizable tool shortcuts.
-pub(crate) fn menu_navigation_key(key: Key) -> bool {
-    matches!(key, Key::ArrowDown | Key::ArrowUp | Key::Menu | Key::F10)
+fn consume_exact(input: &mut egui::InputState, modifiers: Modifiers, key: Key) -> bool {
+    consume_chord(input, key, |event| event.matches_exact(modifiers))
+}
+
+pub(crate) fn consume_shortcut(
+    input: &mut egui::InputState, modifiers: Modifiers, key: Key, reserved: &impl Fn(Modifiers, Key) -> bool,
+) -> bool {
+    consume_chord(input, key, |event| !reserved(event, key) && event.matches_logically(modifiers))
+}
+
+fn consume_chord(input: &mut egui::InputState, key: Key, matches: impl Fn(Modifiers) -> bool) -> bool {
+    let mut consumed = false;
+    input.events.retain(|event| {
+        let matched = matches!(event, egui::Event::Key { key: pressed, modifiers: mods, pressed: true, .. }
+            if *pressed == key && matches(*mods));
+        consumed |= matched;
+        !matched
+    });
+    consumed
+}
+
+fn primary_event(input: &egui::InputState, pressed: bool) -> Option<Pos2> {
+    let mut positions = input.events.iter().filter_map(|event| match event {
+        egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed: down, .. }
+            if *down == pressed => Some(*pos),
+        _ => None,
+    });
+    if pressed { positions.next_back() } else { positions.next() }
+}
+
+fn global_rect(response: &Response) -> Rect {
+    response.ctx.layer_transform_to_global(response.layer_id)
+        .map_or(response.interact_rect, |transform| transform * response.interact_rect)
 }
 
 const HOLD: f64 = 0.4;
@@ -95,13 +128,25 @@ struct Flyout {
 pub(crate) struct Interaction {
     press: Option<Press>,
     open: Option<Flyout>,
+    pending_close: egui::ViewportIdMap<Id>,
     blocked: Option<(ViewportId, u64)>,
     pub(crate) screenshot_slot: Option<(&'static str, bool)>,
 }
 
 impl Interaction {
     pub fn is_open(&self, ctx: &Context) -> bool {
-        self.open.is_some_and(|m| m.viewport == ctx.viewport_id())
+        self.open.is_some_and(|m| m.viewport == ctx.viewport_id() && Popup::is_id_open(ctx, m.id.with("flyout")))
+    }
+
+    pub fn reserved_shortcuts(&self, ctx: &Context) -> impl Fn(Modifiers, Key) -> bool + use<> {
+        let open = self.is_open(ctx);
+        let anchor_focused = open && self.open.is_some_and(|menu| ctx.memory(|m| m.has_focus(menu.id)));
+        move |modifiers, key| match key {
+            Key::ArrowDown | Key::ArrowUp => open && !modifiers.any(),
+            Key::Menu => anchor_focused && !modifiers.any(),
+            Key::F10 => anchor_focused && modifiers.matches_exact(Modifiers::SHIFT),
+            _ => false,
+        }
     }
 
     pub fn blocks_stage(&mut self, ctx: &Context) -> bool {
@@ -116,13 +161,17 @@ impl Interaction {
         self.is_open(ctx)
     }
 
-    pub fn reset(&mut self) {
-        self.open = None;
+    /// Layout changes can come from a different viewport than the popup.
+    pub fn cancel(&mut self) {
         self.press = None;
+        if let Some(menu) = self.open.take() {
+            self.pending_close.insert(menu.viewport, menu.id);
+        }
     }
 
     fn close(&mut self, ctx: &Context, menu: Flyout, restore: bool) {
-        self.reset();
+        self.open = None;
+        self.press = None;
         Popup::close_id(ctx, menu.id.with("flyout"));
         if restore {
             ctx.memory_mut(|m| m.request_focus(menu.id));
@@ -131,22 +180,32 @@ impl Interaction {
 
     /// Run before the stage and other Escape handlers.
     pub fn prepare(&mut self, ctx: &Context, cancel: bool) {
-        let (focused, gone) = ctx.input(|i| (i.focused, i.pointer.latest_pos().is_none() && !i.pointer.any_down()));
+        if let Some(id) = self.pending_close.remove(&ctx.viewport_id()) {
+            Popup::close_id(ctx, id.with("flyout"));
+        }
+        // egui clears popup memory for viewports that are no longer present.
+        if !self.pending_close.is_empty() {
+            ctx.input(|i| self.pending_close.retain(|id, _| i.raw.viewports.contains_key(id)));
+        }
+        let (focused, gone) = ctx.input(|i| (i.focused,
+            i.pointer.latest_pos().is_none() && primary_event(i, false).is_none()));
         if self.press.is_some_and(|p| p.viewport == ctx.viewport_id())
-            && (cancel || !focused || gone || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)))
+            && (cancel || !focused || gone || ctx.input_mut(|i| consume_exact(i, Modifiers::NONE, Key::Escape)))
         {
             self.press = None;
         }
         let Some(menu) = self.open.filter(|m| m.viewport == ctx.viewport_id()) else { return };
-        if cancel || (!focused && self.screenshot_slot.is_none()) || (menu.held && gone) {
+        if cancel || (!focused && self.screenshot_slot.is_none()) || (menu.held && gone)
+            || !Popup::is_id_open(ctx, menu.id.with("flyout"))
+        {
             self.close(ctx, menu, false);
             return;
         }
         let (escape, tab) = ctx.input_mut(|i| {
-            let escape = i.consume_key(Modifiers::NONE, Key::Escape);
-            let tab = if i.modifiers.shift_only() && i.consume_key(Modifiers::SHIFT, Key::Tab) {
+            let escape = consume_exact(i, Modifiers::NONE, Key::Escape);
+            let tab = if consume_exact(i, Modifiers::SHIFT, Key::Tab) {
                 Some(egui::FocusDirection::Previous)
-            } else if !i.modifiers.any() && i.consume_key(Modifiers::NONE, Key::Tab) {
+            } else if consume_exact(i, Modifiers::NONE, Key::Tab) {
                 Some(egui::FocusDirection::Next)
             } else {
                 None
@@ -180,10 +239,14 @@ impl Interaction {
 
     fn open(&mut self, r: &Response, held: bool) {
         let ctx = &r.ctx;
+        if let Some(menu) = self.open.filter(|menu| menu.viewport != ctx.viewport_id()) {
+            self.cancel();
+            ctx.request_repaint_of(menu.viewport);
+        }
         Popup::open_id(ctx, r.id.with("flyout"));
         self.press = None;
         self.open = Some(Flyout {
-            id: r.id, viewport: ctx.viewport_id(), face: r.interact_rect, menu: Rect::NOTHING,
+            id: r.id, viewport: ctx.viewport_id(), face: global_rect(r), menu: Rect::NOTHING,
             held, focus_row: true,
         });
     }
@@ -192,8 +255,8 @@ impl Interaction {
 /// The pinned Craft rail owns command activation and exposes no release over a tool row.
 /// Keep the toolbar's existing egui controls and use an anchored egui popup for the choices.
 pub(crate) fn button(app: &mut App, ui: &mut egui::Ui, slot: &Slot, area: Rect, align: RectAlign) -> Option<Rect> {
-    let tool = slot.face(&app.prefs.tool_faces);
     let active = slot.tools.contains(&app.tool);
+    let tool = if active { app.tool } else { slot.face(&app.prefs.tool_faces) };
     let grouped = slot.tools.len() > 1;
     let (_, rect) = ui.allocate_space(vec2(TOOL_BUTTON, TOOL_BUTTON));
     let id = ui.scope_id().with(("tool-slot", slot.id));
@@ -265,9 +328,7 @@ pub(crate) fn button(app: &mut App, ui: &mut egui::Ui, slot: &Slot, area: Rect, 
             }
         }
     }
-    (grouped && r.visible() && r.enabled() && r.interact_rect.is_positive()).then(|| {
-        ctx.layer_transform_to_global(r.layer_id).map_or(r.interact_rect, |t| t * r.interact_rect)
-    })
+    (grouped && r.visible() && r.enabled() && r.interact_rect.is_positive()).then(|| global_rect(&r))
 }
 
 fn group_input(app: &mut App, r: &Response, mark: Rect, open: bool) -> bool {
@@ -277,14 +338,13 @@ fn group_input(app: &mut App, r: &Response, mark: Rect, open: bool) -> bool {
         let expand = i.has_accesskit_action_request(r.id, Action::Expand);
         let collapse = i.has_accesskit_action_request(r.id, Action::Collapse);
         i.consume_accesskit_action_requests(r.id, |req| matches!(req.action, Action::Expand | Action::Collapse));
-        let key = focused && (i.consume_key(Modifiers::NONE, Key::Menu) || i.consume_key(Modifiers::SHIFT, Key::F10));
+        let key = focused && (consume_exact(i, Modifiers::NONE, Key::Menu) || consume_exact(i, Modifiers::SHIFT, Key::F10));
         // Motion and the press can arrive together. Anchor the hold where the press actually
         // landed, as egui does for hit testing, and use subsequent motion only for cancellation.
-        let pressed_at = i.events.iter().rev().find_map(|event| match event {
-            egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, .. } => Some(*pos),
-            _ => None,
-        });
-        (expand || key, collapse, pressed_at, i.pointer.primary_down(), i.pointer.latest_pos(), i.time)
+        let pressed_at = primary_event(i, true);
+        let down = i.pointer.primary_down();
+        let pointer = if down { i.pointer.latest_pos() } else { primary_event(i, false).or_else(|| i.pointer.latest_pos()) };
+        (expand || key, collapse, pressed_at, down, pointer, i.time)
     });
     let to_local = ctx.layer_transform_from_global(r.layer_id).unwrap_or_default();
     let pressed_at = pressed_at.map(|pos| to_local * pos);
@@ -370,11 +430,11 @@ fn menu(app: &mut App, ui: &mut egui::Ui, face: &Response, slot: &Slot, align: R
         app.tool_flyout.close(ctx, open, false);
         return;
     }
-    open.face = face.interact_rect;
+    open.face = global_rect(face);
     let (release, pointer, step) = ui.input_mut(|i| {
-        let step = if i.consume_key(Modifiers::NONE, Key::ArrowDown) { 1 }
-            else if i.consume_key(Modifiers::NONE, Key::ArrowUp) { -1 } else { 0 };
-        (open.held && i.pointer.button_released(PointerButton::Primary), i.pointer.latest_pos(), step)
+        let step = if consume_exact(i, Modifiers::NONE, Key::ArrowDown) { 1 }
+            else if consume_exact(i, Modifiers::NONE, Key::ArrowUp) { -1 } else { 0 };
+        (if open.held { primary_event(i, false) } else { None }, i.pointer.latest_pos(), step)
     });
     let mut selected = None;
     let mut rows = Vec::with_capacity(slot.tools.len());
@@ -390,7 +450,12 @@ fn menu(app: &mut App, ui: &mut egui::Ui, face: &Response, slot: &Slot, align: R
             egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
                 for &tool in slot.tools {
                     let r = menu_row(app, ui, tool, open.held, pointer);
-                    if r.clicked() || (release && pointer.is_some_and(|p| !open.face.contains(p) && r.interact_rect.contains(p))) {
+                    let chose_row = if open.held {
+                        release.is_some_and(|p| !open.face.contains(p) && global_rect(&r).contains(p))
+                    } else {
+                        r.clicked()
+                    };
+                    if chose_row {
                         selected = Some(tool);
                     }
                     rows.push(r);
@@ -403,7 +468,7 @@ fn menu(app: &mut App, ui: &mut egui::Ui, face: &Response, slot: &Slot, align: R
     if let Some(tool) = selected {
         app.tool_flyout.close(ctx, open, true);
         app.choose_tool(tool);
-    } else if release {
+    } else if release.is_some() || !Popup::is_id_open(ctx, open.id.with("flyout")) {
         app.tool_flyout.close(ctx, open, true);
     } else {
         let focused = rows.iter().position(Response::has_focus);
@@ -427,7 +492,7 @@ fn menu_row(app: &mut App, ui: &mut egui::Ui, tool: Tool, held: bool, pointer: O
     let title = ui.painter().layout(name.clone(), crate::theme::font(Type::Body), colour, (width - 54.0).max(16.0));
     let (rect, r) = ui.allocate_exact_size(vec2(width, (title.size().y + 8.0).max(28.0)), Sense::click());
     let active = app.tool == tool;
-    if r.hovered() || r.has_focus() || (held && pointer.is_some_and(|p| r.interact_rect.contains(p))) {
+    if r.hovered() || r.has_focus() || (held && pointer.is_some_and(|p| global_rect(&r).contains(p))) {
         ui.painter().rect_filled(rect, T.rc(), T.header);
     }
     if active {
@@ -534,6 +599,246 @@ mod tests {
             assert_eq!(h.app.tool, Tool::Text, "a release away from the choices preserves the tool");
             assert_eq!(h.ctx.memory(|m| m.focused()), Some(id));
         }
+    }
+
+    #[test]
+    fn held_release_targets_its_event_position_before_later_motion() {
+        held_release(|h| Event::PointerMoved(h.row(Tool::Select).1.center()));
+    }
+
+    #[test]
+    fn held_touch_release_is_processed_before_pointer_gone() {
+        held_release(|_| Event::PointerGone);
+    }
+
+    #[test]
+    fn a_held_flyout_cancels_when_the_pointer_vanishes_without_a_release() {
+        let mut h = Harness::new(vec2(1390.0, 960.0));
+        h.app.choose_tool(Tool::Text);
+        h.frame(0.025, vec![]);
+        let (id, face) = h.face("selection");
+        h.pointer(face.center(), true);
+        h.frame(HOLD * 1.2, vec![]);
+        let (_, row) = h.row(Tool::Subselect);
+        h.frame(0.025, vec![Event::PointerGone]);
+        assert!(!h.app.tool_flyout.is_open(&h.ctx));
+        assert!(!Popup::is_id_open(&h.ctx, id.with("flyout")));
+        h.pointer(row.center(), false);
+        assert_eq!(h.app.tool, Tool::Text);
+    }
+
+    fn held_release(after: impl FnOnce(&Harness) -> Event) {
+        let mut h = Harness::new(vec2(1390.0, 960.0));
+        h.app.choose_tool(Tool::Text);
+        h.frame(0.025, vec![]);
+        let (_, face) = h.face("selection");
+        h.pointer(face.center(), true);
+        h.frame(HOLD * 1.2, vec![]);
+        let (_, row) = h.row(Tool::Subselect);
+        let mut events = vec![Event::PointerMoved(row.center()), Event::PointerButton {
+            pos: row.center(), button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE,
+        }];
+        events.push(after(&h));
+        h.frame(0.025, events);
+        assert_eq!(h.app.tool, Tool::Subselect);
+        assert!(!h.app.tool_flyout.is_open(&h.ctx));
+    }
+
+    #[test]
+    fn stage_dismissal_keeps_an_unfinished_pen_path_unchanged() {
+        let mut h = Harness::new(vec2(1390.0, 960.0));
+        h.app.choose_tool(Tool::Pen);
+        h.frame(0.025, vec![]);
+        let a = anicraft_engine::geom::Vec2::new(20.0, 30.0);
+        let b = anicraft_engine::geom::Vec2::new(80.0, 40.0);
+        let knots = vec![[a; 3], [b; 3]];
+        h.app.pen = Some(crate::pathtools::PenPath { knots: knots.clone(), ..Default::default() });
+        let (id, _) = h.face("selection");
+        h.ctx.memory_mut(|m| m.request_focus(id));
+        h.key(Key::Menu, Modifiers::NONE);
+        assert!(h.app.tool_flyout.is_open(&h.ctx));
+        let canvas = h.app.stage_cache.canvas;
+        let at = canvas.center();
+        h.frame(0.025, vec![Event::PointerMoved(at)]);
+        h.pointer(at, true);
+        h.pointer(at, false);
+        assert_eq!(h.app.pen.as_ref().unwrap().knots, knots);
+        let another = at + vec2(70.0, 0.0);
+        h.frame(0.025, vec![Event::PointerMoved(another)]);
+        h.pointer(another, true);
+        h.pointer(another, false);
+        let pen = h.app.pen.as_ref().unwrap();
+        assert_eq!(pen.knots.len(), knots.len() + 1);
+        assert!(!pen.dragging, "the ordinary release still completes the Pen gesture");
+    }
+
+    #[test]
+    fn pen_ignores_blocked_raw_presses_but_still_processes_releases() {
+        let mut h = Harness::new(vec2(420.0, 300.0));
+        h.app.choose_tool(Tool::Pen);
+        let at = h.rect.center();
+        let canvas = Rect::from_center_size(at, vec2(200.0, 150.0));
+        let frame = |app: &mut App, pressed: Option<bool>, blocked| {
+            let mut events = vec![Event::PointerMoved(at)];
+            if let Some(pressed) = pressed {
+                events.push(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            }
+            let raw = RawInput { screen_rect: Some(h.rect), events, ..Default::default() };
+            h.ctx.run_ui(raw, |ui| {
+                let mut response = ui.allocate_rect(canvas, Sense::hover());
+                // Deliver the raw hover even when egui would suppress it during a press.
+                response.flags.insert(egui::response::Flags::HOVERED);
+                crate::pathtools::pen_input(app, ui, &response, crate::pathtools::Xf { origin: Pos2::ZERO, zoom: 1.0 }, blocked);
+            }).textures_delta.clear();
+        };
+        frame(&mut h.app, None, true);
+        frame(&mut h.app, Some(true), true);
+        assert!(h.app.pen.is_none());
+        frame(&mut h.app, Some(false), true);
+        frame(&mut h.app, Some(true), false);
+        assert!(h.app.pen.as_ref().unwrap().dragging);
+        frame(&mut h.app, Some(false), true);
+        let pen = h.app.pen.as_ref().unwrap();
+        assert!(!pen.dragging);
+        assert_eq!(pen.knots.len(), 1);
+    }
+
+    #[test]
+    fn the_active_group_face_names_the_tool_actually_in_use() {
+        let mut h = Harness::new(vec2(1390.0, 960.0));
+        h.app.prefs = crate::prefs::Prefs::from_json(r#"{"tool_faces":{"selection":"tool.subselection","transform":"tool.width"}}"#);
+        assert_eq!(h.app.tool, Tool::Select);
+        for (slot, active, remembered) in [
+            ("selection", Tool::Select, Tool::Subselect),
+            ("transform", Tool::Transform, Tool::Width),
+        ] {
+            h.app.tool = active;
+            let tree = h.frame(0.025, vec![]);
+            let (face, _) = h.face(slot);
+            let node = tree.nodes.iter().find(|(id, _)| id.0 == face.value()).unwrap();
+            assert_eq!(node.1.label(), Some(label(&h.app, active).as_str()));
+            assert_eq!(SLOTS.iter().find(|s| s.id == slot).unwrap().face(&h.app.prefs.tool_faces), remembered);
+        }
+    }
+
+    #[test]
+    fn modified_navigation_keys_still_run_live_bindings_with_a_flyout_open() {
+        let mut h = Harness::new(vec2(1390.0, 960.0));
+        h.app.shortcuts.push((Modifiers::SHIFT, Key::ArrowDown, "tool.brush"));
+        h.frame(0.025, vec![]);
+        let (id, _) = h.face("selection");
+        h.ctx.memory_mut(|m| m.request_focus(id));
+        h.key(Key::Menu, Modifiers::NONE);
+        assert!(h.app.tool_flyout.is_open(&h.ctx));
+        h.key(Key::ArrowDown, Modifiers::SHIFT);
+        assert_eq!(h.app.tool, Tool::Brush);
+    }
+
+    #[test]
+    fn a_prior_error_does_not_silence_a_tool_shortcut() {
+        let mut h = Harness::new(vec2(1390.0, 960.0));
+        h.app.status_err("Earlier error");
+        h.frame(0.025, vec![]);
+        let tree = h.key(Key::B, Modifiers::NONE);
+        assert_eq!(h.app.tool, Tool::Brush);
+        let status = h.app.status.as_ref().unwrap();
+        assert_eq!(status.text, "Brush tool selected");
+        assert!(!status.error);
+        assert!(tree.nodes.iter().any(|(_, node)| node.live() == Some(egui::accesskit::Live::Polite)
+            && node.value() == Some(status.text.as_str())));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn failed_face_save_is_retried_on_reselection_but_a_saved_face_needs_no_write() {
+        let mut h = Harness::new(vec2(1390.0, 960.0));
+        let profile = crate::prefs::TempProfile::new("tool-face-retry");
+        let prefs = profile.dir.join("prefs.json");
+        let temporary_file = profile.dir.join("prefs.json.tmp");
+        h.app.shot = None;
+        std::fs::create_dir(&temporary_file).unwrap();
+        h.app.choose_tool(Tool::Subselect);
+        assert!(h.app.status.as_ref().unwrap().error);
+        h.app.keyboard_tool(&h.ctx, Tool::Brush);
+        assert_eq!(h.app.status.as_ref().unwrap().text, "Brush tool selected");
+        assert!(!prefs.exists(), "a singleton shortcut does not retry an unrelated face");
+        std::fs::remove_dir(&temporary_file).unwrap();
+        h.app.choose_tool(Tool::Subselect);
+        let saved = crate::prefs::Prefs::from_json(&std::fs::read_to_string(prefs).unwrap());
+        assert_eq!(SLOTS[0].face(&saved.tool_faces), Tool::Subselect);
+        std::fs::create_dir(&temporary_file).unwrap();
+        h.app.status = None;
+        h.app.choose_tool(Tool::Subselect);
+        assert!(h.app.status.is_none(), "selecting a saved face does not try another write");
+
+        h.app.choose_tool(Tool::Select);
+        assert!(h.app.status.as_ref().unwrap().error);
+        std::fs::remove_dir(&temporary_file).unwrap();
+        assert!(h.app.save_prefs(), "another preference write saves the pending face too");
+        std::fs::create_dir(&temporary_file).unwrap();
+        h.app.status = None;
+        h.app.choose_tool(Tool::Select);
+        assert!(h.app.status.is_none(), "the other preference write cleared the pending face");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn edit_path_keeps_the_preference_write_error_and_enters_subselection() {
+        let mut h = Harness::new(vec2(1390.0, 960.0));
+        h.app.open_panel(Some("pathedit"));
+        h.app.tool = Tool::Select;
+        let tree = h.frame(0.025, vec![]);
+        let button = tree.nodes.iter().find(|(_, n)| n.label() == Some("Edit Path")).unwrap().0;
+        let profile = crate::prefs::TempProfile::new("edit-path-save");
+        std::fs::create_dir(profile.dir.join("prefs.json.tmp")).unwrap();
+        h.app.shot = None;
+        h.frame(0.025, vec![Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+            action: Action::Click, target_tree: egui::accesskit::TreeId::ROOT, target_node: button, data: None,
+        })]);
+        assert_eq!(h.app.tool, Tool::Subselect);
+        let status = h.app.status.as_ref().unwrap();
+        assert!(status.error && status.text.starts_with("Could not save preferences"));
+    }
+
+    #[test]
+    fn native_tools_shortcuts_leave_array_preview_and_remembered_faces_alone() {
+        let mut h = Harness::new(vec2(1390.0, 960.0));
+        crate::array_panel::screenshot(&mut h.app, "array");
+        assert!(h.app.s.array_preview_active());
+        let tool = h.app.tool;
+        let saved = h.app.prefs.tool_faces.clone();
+        let shortcuts = h.app.shortcuts.clone();
+        let raw = RawInput { events: vec![Event::Key {
+            key: Key::A, physical_key: Some(Key::A), pressed: true, repeat: false, modifiers: Modifiers::NONE,
+        }], ..Default::default() };
+        h.ctx.run_ui(raw, |ui| crate::dock_float::tools_shortcut(&mut h.app, ui, &shortcuts)).textures_delta.clear();
+        assert_eq!(h.app.tool, tool);
+        assert_eq!(h.app.prefs.tool_faces, saved);
+    }
+
+    #[test]
+    fn floating_placement_keeps_the_menu_and_redocking_closes_it() {
+        use crate::dock::{Panel, Target};
+        use crate::dock_ui::{Act, apply};
+        let mut h = Harness::new(vec2(1390.0, 960.0));
+        h.app.dock_view.inside = true;
+        h.app.dock.move_to(Panel::Tools, Target::Float(Some([220.0, 180.0])));
+        let window = h.app.dock.floating.last().unwrap().id;
+        h.app.dock_changed();
+        for _ in 0..4 {
+            h.frame(0.025, vec![]);
+        }
+        let (id, _) = h.face("selection");
+        h.ctx.memory_mut(|m| m.request_focus(id));
+        h.key(Key::Menu, Modifiers::NONE);
+        assert!(Popup::is_id_open(&h.ctx, id.with("flyout")));
+        apply(&mut h.app, vec![Act::Placed(window, [250.0, 210.0], [300.0, 490.0])]);
+        assert_eq!(h.app.prefs.workspaces.layout().floating.last().unwrap().at, Some([250.0, 210.0]));
+        assert!(h.app.tool_flyout.is_open(&h.ctx));
+        apply(&mut h.app, vec![Act::DockBackWindow(window)]);
+        h.frame(0.025, vec![]);
+        assert!(!h.app.tool_flyout.is_open(&h.ctx));
+        assert!(!Popup::is_id_open(&h.ctx, id.with("flyout")));
     }
 
     #[test]
