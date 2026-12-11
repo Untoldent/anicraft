@@ -414,6 +414,7 @@ pub struct App {
     pub(crate) remote: Option<crate::remote::Remote>,
     pub s: Session,
     pub tool: Tool,
+    pub(crate) tool_flyout: crate::tool_flyouts::Interaction,
     pub view: StageView,
     pub stage_cache: stage::Cache,
     pub drag: Drag,
@@ -882,6 +883,7 @@ impl App {
             remote: None,
             s: session,
             tool: Tool::Select,
+            tool_flyout: Default::default(),
             view: StageView { zoom: 1.0, pixels_per_point: None, pan: egui::Vec2::ZERO, fit: true, fitted: None, clip_to_stage: false },
             stage_cache: stage::Cache::default(),
             drag: Drag::None,
@@ -1445,6 +1447,23 @@ impl App {
         keys
     }
 
+    /// Set the editing tool. Only actual tool choices update the toolbar's remembered faces.
+    pub(crate) fn choose_tool(&mut self, tool: Tool) {
+        self.tool = tool;
+        if crate::tool_flyouts::remember(&mut self.prefs.tool_faces, tool) {
+            self.save_prefs();
+        }
+    }
+
+    pub(crate) fn keyboard_tool(&mut self, ctx: &egui::Context, tool: Tool) {
+        let changed = self.tool != tool;
+        self.tool_flyout.finish_choice(ctx);
+        self.choose_tool(tool);
+        if changed && !self.status.as_ref().is_some_and(|status| status.error) {
+            self.status_ok(tr!("{tool} tool selected", tool = crate::i18n::t(tool.label())));
+        }
+    }
+
     /// Saves the preferences; false when that failed (the status bar then says why).
     pub fn save_prefs(&mut self) -> bool {
         if self.shot.is_none()
@@ -1839,6 +1858,12 @@ impl App {
                 self.dock.right.collapsed = true;
                 self.dock_view.flyout = Some(crate::dock::Panel::Properties);
                 self.dock_changed();
+            }
+            Some("toolflyout") if self.shot.is_some() => {
+                self.tool_flyout.screenshot_slot = Some(("shapes", true));
+            }
+            Some("toolfocus") if self.shot.is_some() => {
+                self.tool_flyout.screenshot_slot = Some(("selection", false));
             }
             Some("floattabs") => {
                 use crate::dock::{Panel as P, Target};
@@ -4767,7 +4792,8 @@ impl App {
         if swallowed && self.paste_from_system() {
             return;
         }
-        let control = keys == crate::a11y::Keyboard::Control;
+        let tool_menu_open = self.tool_flyout.is_open(ctx);
+        let control = keys == crate::a11y::Keyboard::Control || tool_menu_open;
         let stop_has_focus = control && crate::colour_panel::stop_has_focus(ctx);
         if !control {
             crate::motion_path::consume_keys(self, ctx);
@@ -4789,6 +4815,9 @@ impl App {
         let (mut frame_step, mut layer_step, mut layer_extend) = (0i64, 0i64, 0i64);
         ctx.input_mut(|i| {
             for (m, k, id) in &self.shortcuts {
+                if tool_menu_open && crate::tool_flyouts::menu_navigation_key(*k) {
+                    continue;
+                }
                 if stop_has_focus && !m.any() && matches!(k, Key::Delete | Key::Backspace) {
                     continue;
                 }
@@ -4863,7 +4892,7 @@ impl App {
             }
         }
         if let Some(t) = tool {
-            self.tool = t;
+            self.keyboard_tool(ctx, t);
         }
         if frame_step != 0 {
             self.playing = false;
@@ -5336,7 +5365,11 @@ impl App {
         }
         self.view.sync_display_scale(ctx.pixels_per_point());
         self.press_scripted_key(&ctx);
-        crate::array_panel::escape(self, &ctx);
+        let cancel_tools = self.modal_open() || self.dock_view.drag.is_some() || !self.panel_visible(crate::dock::Panel::Tools);
+        self.tool_flyout.prepare(&ctx, cancel_tools);
+        if !self.tool_flyout.dismissed_here(&ctx) {
+            crate::array_panel::escape(self, &ctx);
+        }
         // The colour pickers show the document's swatches (ADR 0078).
         crate::swatches_panel::publish_to_pickers(&ctx, self);
         self.handle_shortcuts(&ctx);

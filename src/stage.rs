@@ -341,7 +341,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // While a colour picker popup is open the stage is its eyedropper (ADR 0109): a click
     // picks the colour there instead of using the tool, so the tools get no presses.
     let picker = crate::colour::picking(ui.ctx());
-    let resp = ui.allocate_rect(canvas, if array_active || picker.is_some() { Sense::hover() } else { Sense::click_and_drag() });
+    let tool_menu = app.tool_flyout.blocks_stage(ui.ctx());
+    let resp = ui.allocate_rect(canvas, if array_active || picker.is_some() || tool_menu { Sense::hover() } else { Sense::click_and_drag() });
     // The drawing surface: Ctrl+F6 lands here, and screen readers hear the tool in hand.
     crate::a11y::anchor(ui, crate::a11y::Region::Stage, canvas, &resp);
     let show_edges = !app.s.aids.hide_edges;

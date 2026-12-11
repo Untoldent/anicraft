@@ -173,6 +173,18 @@ fn own_window(app: &mut App, ctx: &egui::Context, f: &Float, layout: &Layout, ac
             }
         }
         if class != egui::ViewportClass::EmbeddedWindow {
+            let cancel_tools = close || app.modal_open() || app.dock_view.drag.is_some() || p != Panel::Tools;
+            app.tool_flyout.prepare(ui.ctx(), cancel_tools);
+            if !cancel_tools && ui.input(|i| i.focused) && !ui.ctx().text_edit_focused() {
+                let menu_open = app.tool_flyout.is_open(ui.ctx());
+                let tool = ui.input_mut(|i| shortcuts.iter()
+                    .filter(|(_, k, id)| id.starts_with("tool.") && !(menu_open && crate::tool_flyouts::menu_navigation_key(*k)))
+                    .find_map(|(m, k, id)| i.consume_key(*m, *k).then(|| crate::keymap::tool_for(id)).flatten()));
+                if let Some(tool) = tool {
+                    app.keyboard_tool(ui.ctx(), tool);
+                    ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+                }
+            }
             if !app.modal_open() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Q)) {
                 crate::tabs::quit(app);
                 ui.ctx().request_repaint_of(egui::ViewportId::ROOT);

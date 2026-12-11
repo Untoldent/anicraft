@@ -159,6 +159,9 @@ pub struct Prefs {
     /// Keyboard shortcuts the user changed: action id → its full list of keys (empty =
     /// unbound). Actions not listed keep their defaults (`keymap`).
     pub shortcuts: std::collections::BTreeMap<String, Vec<String>>,
+    /// Last-used tool in each toolbar group, keyed by stable slot and shortcut action IDs.
+    #[serde(deserialize_with = "crate::tool_flyouts::read_faces", skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) tool_faces: crate::tool_flyouts::Faces,
     /// Keep a crash-recovery copy of unsaved work (ADR 0015).
     pub autosave: bool,
     /// Longest time unsaved work goes without a recovery copy, in seconds.
@@ -291,6 +294,7 @@ impl Default for Prefs {
             test_movie_window: true,
             test_movie_pos: None,
             workspaces: crate::dock::Workspaces::default(),
+            tool_faces: Default::default(),
             aids: Default::default(),
             sound_volume: 1.0,
             sound_muted: false,

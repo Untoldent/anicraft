@@ -75,7 +75,7 @@ fn all(app: &App) -> Vec<(String, BrushPreset, Option<&'static str>)> {
 pub fn choose(app: &mut App, p: &BrushPreset) {
     let tool = target(app);
     if !matches!(app.tool, Tool::Brush | Tool::PaintBrush) {
-        app.tool = tool;
+        app.choose_tool(tool);
     }
     match tool {
         Tool::PaintBrush => app.paint_brush.apply(p),
