@@ -10,6 +10,8 @@ use crate::app::App;
 use crate::dock::{Group, Layout, Panel, Place, Side, Target, Zone};
 use crate::icons::Icon;
 use crate::theme::{self, T, Type, font, text};
+use egui::accesskit::Action;
+use egui::containers::panel::PanelState;
 use egui::{Id, Pos2, Rect, Sense, Stroke, StrokeKind, Role, pos2, vec2};
 use std::collections::{HashMap, HashSet};
 
@@ -442,7 +444,14 @@ pub fn workspace(app: &mut App, ui: &mut egui::Ui) -> Vec<crate::tabs::Act> {
             let available = ui.available_height() - top_min - stage_min;
             (dock_h, available.clamp(row_min, (room.y * 0.6).max(200.0)), row_min)
         };
-        let size = zone.size.unwrap_or(auto).clamp(min, max);
+        let preferred = zone.size.unwrap_or(auto);
+        let size = preferred.clamp(min, max);
+        // egui salts the panel's memory and resize handle with the parent Ui's scope.
+        let panel_id = ui.scope_id().with(id);
+        let resize = panel_id.with("__resize");
+        let constrained_height = (!side.stacks() && !compressed)
+            .then(|| PanelState::load(&ctx, panel_id).map_or(preferred, |state| state.outer_rect.height()))
+            .filter(|&height| height > max);
         let panel = match side {
             Side::Left => egui::Panel::left(id),
             Side::Right => egui::Panel::right(id),
@@ -450,12 +459,22 @@ pub fn workspace(app: &mut App, ui: &mut egui::Ui) -> Vec<crate::tabs::Act> {
             Side::Bottom => egui::Panel::bottom(id),
         };
         let shown = panel.resizable(!compressed).default_size(size).size_range(min..=max).frame(egui::Frame::NONE.fill(T.panel)).show(ui, |ui| zone_ui(app, ui, side, &zone.groups, &layout, &mut acts));
-        // egui 0.37 salts a panel's id with the parent Ui's scope, and its resize handle with that.
-        let resize = ui.scope_id().with(id).with("__resize");
-        if !compressed && ctx.is_being_dragged(resize) {
-            let r = shown.response.rect;
-            app.dock.zone_mut(side).size = Some((if side.stacks() { r.width() } else { r.height() }).round());
+        let row_resized = !side.stacks() && !compressed && (ctx.drag_stopped_id() == Some(resize)
+            || ctx.input(|input| [Action::Increment, Action::Decrement, Action::SetValue].into_iter()
+                .any(|action| input.num_accesskit_action_requests(resize, action) > 0)));
+        let rect = shown.response.rect;
+        if !compressed && (ctx.is_being_dragged(resize) || row_resized) {
+            app.dock.zone_mut(side).size = Some((if side.stacks() { rect.width() } else { rect.height() }).round());
             app.dock_changed();
+        } else if let Some(height) = constrained_height {
+            // Panel::show saves the clamped height. Keep the preferred height in its memory
+            // so the same panel and resize handle can expand again when space returns.
+            let outer_rect = if side == Side::Bottom {
+                rect.with_min_y(rect.bottom() - height)
+            } else {
+                rect.with_max_y(rect.top() + height)
+            };
+            ctx.data_mut(|data| data.insert_persisted(panel_id, PanelState { outer_rect }));
         }
         let name = match side {
             Side::Left => tr!("Resize the left dock"),
@@ -1793,14 +1812,17 @@ mod tests {
         app.prefs.ui_scale = 2.0;
         app.apply_prefs(&ctx);
         ctx.enable_accesskit();
+        let frame_at = |app: &mut App, height, events| {
+            let mut raw = input(events);
+            raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, height)));
+            let mut out = ctx.run_ui(raw, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.expect("accessibility tree").nodes
+        };
         let render = |app: &mut App, height| {
             let mut nodes = Vec::new();
             for _ in 0..4 {
-                let mut raw = input(Vec::new());
-                raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, height)));
-                let mut out = ctx.run_ui(raw, |ui| app.frame(ui));
-                out.textures_delta.clear();
-                nodes = out.platform_output.accesskit_update.expect("accessibility tree").nodes;
+                nodes = frame_at(app, height, Vec::new());
             }
             nodes
         };
@@ -1811,6 +1833,14 @@ mod tests {
         render(&mut app, 650.0);
         let normal = row_heights(&app);
         assert!(normal.into_iter().all(|height| height >= MIN_ROW));
+
+        let nodes = render(&mut app, 415.0);
+        let constrained = row_heights(&app);
+        for name in ["Resize the dock above the stage", "Resize the dock below the stage"] {
+            assert!(nodes.iter().any(|(_, node)| node.label() == Some(name)), "{name} is present outside compressed mode");
+        }
+        assert!(constrained.into_iter().zip(normal).all(|(height, preferred)| height < preferred), "{constrained:?} versus {normal:?}");
+        assert_eq!(app.dock, layout);
 
         let nodes = render(&mut app, 310.0);
         let stage = app.dock_view.stage.expect("Stage region");
@@ -1829,6 +1859,28 @@ mod tests {
         render(&mut app, 650.0);
         assert_eq!(row_heights(&app), normal);
         assert_eq!(app.dock, layout);
+
+        // Drag the lower dock's edge towards the Stage. Its new preferred height
+        // is saved in the workspace and survives the same window resize sequence.
+        let stage = app.dock_view.stage.expect("Stage region");
+        let from = pos2(stage.center().x, stage.bottom() + 1.0);
+        let to = from - vec2(0.0, 35.0);
+        frame_at(&mut app, 650.0, pointer(from, None));
+        frame_at(&mut app, 650.0, pointer(from, Some(true)));
+        frame_at(&mut app, 650.0, pointer(to, None));
+        frame_at(&mut app, 650.0, pointer(to, Some(false)));
+        render(&mut app, 650.0);
+        let resized = row_heights(&app);
+        assert_eq!(resized[0], normal[0]);
+        assert!(resized[1] > normal[1], "{resized:?} versus {normal:?}");
+        let saved = app.prefs.workspaces.layout().bottom.size.expect("saved dock height");
+        assert_eq!(app.dock.bottom.size, Some(saved));
+        assert!(saved > layout.bottom.size.expect("original preferred dock height"));
+        for height in [415.0, 310.0, 650.0] {
+            render(&mut app, height);
+            assert_eq!(app.prefs.workspaces.layout().bottom.size, Some(saved));
+        }
+        assert_eq!(row_heights(&app), resized);
     }
 
     #[test]
