@@ -341,7 +341,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // While a colour picker popup is open the stage is its eyedropper (ADR 0109): a click
     // picks the colour there instead of using the tool, so the tools get no presses.
     let picker = crate::colour::picking(ui.ctx());
-    let resp = ui.allocate_rect(canvas, if array_active || picker.is_some() { Sense::hover() } else { Sense::click_and_drag() });
+    let tool_menu = app.tool_flyout.blocks_stage(ui.ctx());
+    let resp = ui.allocate_rect(canvas, if array_active || picker.is_some() || tool_menu { Sense::hover() } else { Sense::click_and_drag() });
     // The drawing surface: Ctrl+F6 lands here, and screen readers hear the tool in hand.
     crate::a11y::anchor(ui, crate::a11y::Region::Stage, canvas, &resp);
     let show_edges = !app.s.aids.hide_edges;
@@ -578,7 +579,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             rotate_cursor(&ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("stage_cursor"))), p, p - centre);
         }
     }
-    if let Some(picker) = picker {
+    if !tool_menu && let Some(picker) = picker {
         crate::erasertool::picker_dropper(app, ui, &resp, picker, pointer.map(|p| (p, to_v(to_stage(p)))), zoom);
     }
 
@@ -587,7 +588,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         app.timeline_focus = false;
     }
     if !array_active && app.tool == Tool::Pen && !panning && !paused {
-        crate::pathtools::pen_input(app, ui, &resp, xf);
+        crate::pathtools::pen_input(app, ui, &resp, xf, tool_menu || picker.is_some());
     }
 
     if resp.drag_started() {
@@ -663,11 +664,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     }
                 }
                 Tool::Subselect => crate::pathtools::subselect_drag_start(app, press, shift, alt, xf),
-                Tool::Lasso if app.lasso_mode == crate::lasso::Mode::Freehand => {
+                Tool::Lasso if app.lasso_mode.freehand() => {
                     app.lasso = vec![to_v(sp)];
                     Drag::Lasso
                 }
-                // Polygon and the Magic Wand work by clicks (ADR 0142).
+                // Polygon, Polygon Fill and the Magic Wand work by clicks (ADR 0142).
                 Tool::Lasso => Drag::None,
                 Tool::Bone => crate::bone_tool::drag_start(app, xf, press),
                 Tool::Bind => crate::bind_tool::drag_start(app, xf, press),
@@ -944,12 +945,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 let pts = std::mem::take(&mut app.lasso);
                 let pts = anicraft_engine::geom::edit::simplify(&pts, (0.5 / zoom.max(1e-3)).max(anicraft_engine::geom::planar::SNAP));
                 let points: Vec<[f32; 2]> = pts.iter().map(|p| [p.x, p.y]).collect();
-                if multi {
-                    app.onion_ui.sel.clear();
-                }
-                if let Some(v) = app.run("raw.select_area", json!({"points": points, "add": shift})) {
-                    crate::lasso::report(app, &v);
-                }
+                // Selects what the loop encloses, or fills it in a Lasso Fill mode.
+                crate::lasso::finish(app, points, shift, multi);
             }
             Drag::Shape { start, cur } => create_shape(app, start, cur, shift, alt),
             Drag::Pan | Drag::None | Drag::CameraWheel { .. } => {}
@@ -1087,6 +1084,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 None => {}
             }
         }
+    }
+    // Double-clicking closes a polygon in progress, as Enter does (its second click placed no corner).
+    if app.tool == Tool::Lasso && !preview && !panning && resp.double_clicked() {
+        crate::lasso::double_click(app, shift, multi);
     }
     // Double-clicking the transformation point puts it back at the centre (ADR 0111).
     if app.tool == Tool::Transform
