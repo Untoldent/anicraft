@@ -513,8 +513,52 @@ const VOLUME_W: f32 = 56.0;
 /// a small window or at a large interface scale, instead of being cut off.
 pub fn header_tools(app: &mut App, ui: &mut egui::Ui, width: f32) {
     crate::theme::toolbar_scroll_bars(ui);
-    let out = egui::ScrollArea::horizontal().id_salt("tl_header").max_width(width.max(40.0)).show(ui, |ui| ui.horizontal(|ui| header(app, ui)));
+    let out = egui::ScrollArea::horizontal().id_salt("tl_header").max_width(width.max(40.0)).show(ui, |ui| ui.horizontal(|ui| {
+        if app.stagger.is_some() { ui.disable(); }
+        header(app, ui);
+    }));
     app.tl_header_spill = out.content_size.x - out.inner_rect.width();
+}
+
+fn layer_filter_root(app: &App) -> LayerId {
+    app.tl_layer_drag.map_or(app.s.layer, |d| d.filter_root)
+}
+
+fn displayed_rows(app: &App) -> Vec<usize> {
+    // Rows are the layers not inside a closed folder (`rows[r]` is row r's layer index), or
+    // with View Only the Active Layer on, the active layer alone — or the active folder with
+    // the layers inside it, still respecting closed folders (#529, #653). While a layer drag is
+    // in progress, keep the filter root that was in effect when it started so dragging a child
+    // out of an active folder still has sibling rows to drop on.
+    let filter_root = layer_filter_root(app);
+    {
+        let tl = app.s.timeline();
+        if app.tl_only_active {
+            match tl.layers.iter().enumerate().find(|(_, l)| l.id == filter_root).or_else(|| tl.layers.iter().enumerate().find(|(_, l)| l.id == app.s.layer)) {
+                Some((ai, layer)) if layer.kind == LayerKind::Folder => {
+                    let active = layer.id;
+                    (0..tl.layers.len())
+                        .filter(|&i| (i == ai || tl.is_inside(i, active)) && !app.tl_collapsed.iter().any(|f| tl.is_inside(i, *f) && !tl.is_inside(ai, *f)))
+                        .collect()
+                }
+                Some((ai, _)) => vec![ai],
+                None => Vec::new(),
+            }
+        } else {
+            (0..tl.layers.len()).filter(|&i| !app.tl_collapsed.iter().any(|f| tl.is_inside(i, *f))).collect()
+        }
+    }
+}
+
+pub(crate) fn stagger_rows(app: &App, sel: FrameSel) -> Vec<LayerId> {
+    let layers = &app.s.timeline().layers;
+    let Some((top, bottom)) = sel.rows(layers) else { return Vec::new() };
+    let rows = displayed_rows(app);
+    if !rows.contains(&top) || !rows.contains(&bottom) {
+        return Vec::new();
+    }
+    rows.into_iter().filter(|i| (top..=bottom).contains(i)).filter_map(|i| layers.get(i))
+        .filter(|layer| layer.kind != LayerKind::Folder).map(|layer| layer.id).collect()
 }
 
 /// The timeline panel's body: layers and frames (its header is in the dock's tab row).
@@ -525,9 +569,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         let (f0, f1) = sel.frames();
         let gone = sel.layers(&app.s.timeline().layers).is_empty();
         if gone || app.playing || (app.tl_drag == TlDrag::None && !(f0..=f1).contains(&app.s.frame)) {
-            app.frame_sel = None;
+            app.set_frame_selection(None);
         }
     }
+
+    crate::stagger_ui::controls(app, ui.ctx());
 
     // ---- body -----------------------------------------------------------------------------
     let body = ui.available_rect_before_wrap();
@@ -543,6 +589,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let layer_w = (app.tl_layer_w_drag.unwrap_or(app.prefs.timeline_layer_w) + parent_w).min(body.width() - MIN_FRAMES_W).max(MIN_LAYER_W);
     let grid = Rect::from_min_max(pos2(body.left() + layer_w, body.top()), body.right_bottom());
     let frames_total = app.s.frame_count();
+    let padding_target = app.stagger.as_ref().map_or(0, |draft| draft.padding_target(app.s.timeline()));
+    let scroll_extent = app.stagger.as_ref().map_or(frames_total, |draft| frames_total.max(draft.preview_end(app.s.timeline())).max(padding_target));
     app.tl_cell_w = app.tl_cell_w.clamp(*CELL_RANGE.start(), *CELL_RANGE.end());
     // Ctrl+wheel (or pinch) over the frames zooms about the pointer: the frame under it stays put.
     // Room before frame 1: exactly what the playhead's flag needs to be drawn whole when it
@@ -587,29 +635,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // sideways wheels / trackpad swipes scroll the frames (egui turns Shift+wheel into a
     // horizontal delta). Anywhere over the timeline, rows and cells included. Only visible
     // rows and columns are painted, so cost is independent of document size.
-    // Rows are the layers not inside a closed folder (`rows[r]` is row r's layer index), or
-    // with View Only the Active Layer on, the active layer alone — or the active folder with
-    // the layers inside it, still respecting closed folders (#529, #653). While a layer drag is
-    // in progress, keep the filter root that was in effect when it started so dragging a child
-    // out of an active folder still has sibling rows to drop on.
-    let filter_root = app.tl_layer_drag.map_or(app.s.layer, |d| d.filter_root);
-    let rows: Vec<usize> = {
-        let tl = app.s.timeline();
-        if app.tl_only_active {
-            match tl.layers.iter().enumerate().find(|(_, l)| l.id == filter_root).or_else(|| tl.layers.iter().enumerate().find(|(_, l)| l.id == app.s.layer)) {
-                Some((ai, layer)) if layer.kind == LayerKind::Folder => {
-                    let active = layer.id;
-                    (0..tl.layers.len())
-                        .filter(|&i| (i == ai || tl.is_inside(i, active)) && !app.tl_collapsed.iter().any(|f| tl.is_inside(i, *f) && !tl.is_inside(ai, *f)))
-                        .collect()
-                }
-                Some((ai, _)) => vec![ai],
-                None => Vec::new(),
-            }
-        } else {
-            (0..tl.layers.len()).filter(|&i| !app.tl_collapsed.iter().any(|f| tl.is_inside(i, *f))).collect()
-        }
-    };
+    let rows = displayed_rows(app);
     let n_layers = rows.len();
     // Each row is its layer's height (100, 200 or 300 % of a normal or short row, ADR 0061).
     let base_h = base_row_h(app.prefs.timeline_short_rows);
@@ -640,9 +666,18 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         }
         app.tl_last_layer = Some(app.s.layer);
     }
+    // The frame grid and edit controls become read-only. The bottom scrollbar
+    // and frame zoom use a separate enabled scope, and wheel navigation ran above.
+    let mut navigation = app.stagger.is_some().then(|| {
+        ui.new_child(egui::UiBuilder::new().id_salt("stagger_navigation").max_rect(body))
+    });
+    if navigation.is_some() {
+        ui.disable();
+    }
+
     let first_row = app.tl_vscroll.floor() as usize;
     let rows_visible = rows_fitting(&heights, first_row, avail);
-    let max_scroll = (frames_total + 30).saturating_sub(visible_cols) as f32;
+    let max_scroll = (scroll_extent + 30).saturating_sub(visible_cols) as f32;
     app.tl_scroll = app.tl_scroll.min(max_scroll.max(0.0));
     // keep the playhead visible while playing
     if app.playing {
@@ -771,7 +806,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             // The frame keys then act as they do with no selection, as in Animate: F5, Shift+F5
             // and Shift+F6 on every layer that reaches the playhead, F6 and F7 on the active
             // layer (ADR 0131).
-            app.frame_sel = None;
+            app.set_frame_selection(None);
         }
     // The onion menu on a right-click, as the markers live here (ADR 0047).
     ruler_resp.context_menu(|ui| crate::onion::menu(app, ui));
@@ -939,7 +974,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         // on top.
         let nr = ui.interact(name_rect, ui.scope_id().with(("lname", layer.id.0)), if layer.kind == LayerKind::Camera { Sense::click() } else { Sense::click_and_drag() });
         if nr.drag_started_by(egui::PointerButton::Primary) && layer.kind != LayerKind::Camera {
-            app.tl_layer_drag = Some(LayerDrag { layer: layer.id, filter_root });
+            app.tl_layer_drag = Some(LayerDrag { layer: layer.id, filter_root: layer_filter_root(app) });
             // A drag that starts on one of several selected layers takes them all.
             if !is_picked {
                 app.run("layer.select", json!({"layer": layer.id.0}));
@@ -1269,6 +1304,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             cp.rect_filled(r, SQUARE, T.selection.gamma_multiply(0.28));
             cp.rect_stroke(r, SQUARE, Stroke::new(2.0, T.selection), StrokeKind::Inside);
         }
+        if let Some(draft) = &app.stagger {
+            crate::stagger_ui::paint(draft, layer, &cp, cells, x_of, first..first + visible_cols + 1, padding_target);
+        }
         // Where a keyframe drag would drop them: shifted in time and, across rows, onto this row.
         if let (TlDrag::Move { by, rows_by, .. }, Some(sel)) = (app.tl_drag, app.frame_sel)
             && (by != 0 || rows_by != 0)
@@ -1392,7 +1430,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             let m = ui.input(|inp| inp.modifiers);
             let grab = app.frame_sel.is_some_and(|s| s.contains(&layers, i, f) && s.has_keys(&layers));
             if !grab && !m.shift && !m.command && span_end_at(p.x).is_none() {
-                app.frame_sel = Some(whole_motion_span(layer, f).unwrap_or(FrameSel::cell(layer.id, f)));
+                app.set_frame_selection(Some(whole_motion_span(layer, f).unwrap_or(FrameSel::cell(layer.id, f))));
                 select_here(app, f);
             }
         }
@@ -1410,11 +1448,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             if grab.is_some() {
                 app.tl_drag = TlDrag::Move { grab: f, by: 0, grab_row: i, rows_by: 0 };
             } else if let Some(sel) = span {
-                app.frame_sel = Some(sel);
+                app.set_frame_selection(Some(sel));
                 app.tl_drag = TlDrag::Move { grab: f, by: 0, grab_row: i, rows_by: 0 };
                 select_here(app, f);
             } else {
-                app.frame_sel = Some(FrameSel::cell(layer.id, f));
+                app.set_frame_selection(Some(FrameSel::cell(layer.id, f)));
                 app.tl_drag = TlDrag::Select;
                 select_here(app, f);
                 // A drag that starts on a keyframe nobody selected selects frames, as in
@@ -1495,7 +1533,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     // The selection follows the frames: shifted in time and onto the target rows.
                     let shift_by = |f: u32| (i64::from(f) + by).max(0) as u32;
                     let row_of = |id: LayerId| layers.iter().position(|l| l.id == id).and_then(|r| layers.get((r as i64 + rows_by).max(0) as usize)).map_or(id, |l| l.id);
-                    app.frame_sel = Some(FrameSel { anchor: (row_of(sel.anchor.0), shift_by(sel.anchor.1)), head: (row_of(sel.head.0), shift_by(sel.head.1)) });
+                    app.set_frame_selection(Some(FrameSel { anchor: (row_of(sel.anchor.0), shift_by(sel.anchor.1)), head: (row_of(sel.head.0), shift_by(sel.head.1)) }));
                     let n = f1 - f0 + 1;
                     // One sentence per direction; the frame count is a phrase of its own.
                     let frames = trn!("{n} frame", "{n} frames", n);
@@ -1519,6 +1557,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if cr.clicked()
             && let Some(p) = cr.interact_pointer_pos()
         {
+            app.restored_stagger = None;
             let f = frame_at(p.x);
             let ctrl = ui.input(|inp| inp.modifiers.command);
             match app.frame_sel.as_mut() {
@@ -1535,7 +1574,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         {
             let f = frame_at(p.x);
             if !app.frame_sel.is_some_and(|s| s.contains(&layers, i, f)) {
-                app.frame_sel = Some(FrameSel::cell(layer.id, f));
+                app.set_frame_selection(Some(FrameSel::cell(layer.id, f)));
                 select_here(app, f);
             } else {
                 app.playing = false;
@@ -1550,7 +1589,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             for id in ["timeline.cut_frames", "timeline.copy_frames", "timeline.paste_frames"] {
                 menus::cmd_item(app, ui, id);
             }
-            for id in ["timeline.reverse_frames", "timeline.convert_to_frame_by_frame"] {
+            for id in ["timeline.reverse_frames", "timeline.convert_to_frame_by_frame", crate::stagger_ui::COMMAND] {
                 menus::cmd_item(app, ui, id);
             }
             ui.separator();
@@ -1838,6 +1877,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         });
     }
 
+    let ui = navigation.as_mut().unwrap_or(ui);
     // Horizontal scrollbar under the frames: the thumb is the visible part of the timeline.
     let bar = Rect::from_min_max(pos2(grid.left(), body.bottom() - FOOTER_H), body.right_bottom());
     painter.rect_filled(bar, 0.0, T.panel_alt);
@@ -1847,7 +1887,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let zoom_area = Rect::from_min_max(pos2((bar.right() - ZOOM_W).max(bar.left()), bar.top()), bar.right_bottom());
     let bar = Rect::from_min_max(bar.left_top(), pos2(zoom_area.left(), bar.bottom()));
     let track = bar.shrink2(vec2(10.0, (FOOTER_H - 12.0) * 0.5));
-    let content = (frames_total + 30).max(visible_cols) as f32;
+    let content = (scroll_extent + 30).max(visible_cols) as f32;
     let frac = (visible_cols as f32 / content).clamp(0.05, 1.0);
     let thumb_w = (track.width() * frac).max(TARGET);
     let travel = (track.width() - thumb_w).max(1.0);

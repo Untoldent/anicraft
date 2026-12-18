@@ -381,6 +381,7 @@ pub fn activate(app: &mut App, to: usize) -> bool {
         app.recovery.doc.write_now(&app.s);
     }
     p.view.swap(app);
+    app.restored_stagger = None;
     std::mem::swap(&mut app.s, &mut p.s);
     std::mem::swap(&mut app.recovery.doc, &mut p.saver);
     app.s.take_shared(&mut p.s);

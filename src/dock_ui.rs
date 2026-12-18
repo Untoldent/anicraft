@@ -945,7 +945,7 @@ pub(crate) fn panel_menu(ui: &mut egui::Ui, at: Where, p: Panel, layout: &Layout
 
 /// The shown panel's contents, wherever it is.
 pub fn panel_body(app: &mut App, ui: &mut egui::Ui, p: Panel) {
-    if p != Panel::Array && app.s.array_preview_active() {
+    if p != Panel::Array && app.s.array_preview_active() || p != Panel::Timeline && app.stagger.is_some() {
         ui.disable();
     }
     // A vertical scroll area grows to its widest row and remembers it; held to the panel's

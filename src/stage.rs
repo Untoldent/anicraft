@@ -324,6 +324,7 @@ fn note_left_out(app: &mut App) {
 }
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
+    if app.stagger.is_some() { ui.disable(); }
     let array_active = app.s.array_preview_active();
     #[cfg(test)]
     { app.stage_cache.filtered_array.presented = None; }
