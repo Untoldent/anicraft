@@ -383,6 +383,7 @@ pub(crate) fn escape(app: &mut App, ctx: &Context) {
         || app.text_edit.is_some()
         || app.path_pick.is_some()
         || egui::Popup::is_any_open(ctx)
+        || app.tool_flyout.dismissed_here(ctx)
         || crate::array_panel::current_or_previous_text(ctx).is_some_and(|id| !in_dialog_window || draft.interval_field != Some(id))
     {
         return;
@@ -1161,6 +1162,23 @@ mod tests {
             }
         }
         crate::theme::apply_palette(&Context::default(), Palette::Graphite);
+    }
+
+    #[test]
+    fn stagger_escape_dismisses_padding_popup_before_the_preview() {
+        let (mut app, ctx, _) = selected();
+        let state = app.s.state;
+        let selection = app.frame_sel;
+        app.invoke(COMMAND);
+        action(&ctx, &mut app, "Padding", Action::Click, None);
+        assert!(egui::Popup::is_any_open(&ctx));
+        frame(&ctx, &mut app, vec![key(Key::Escape)]);
+        assert!(!egui::Popup::is_any_open(&ctx));
+        assert!(app.stagger.is_some());
+        frame(&ctx, &mut app, vec![key(Key::Escape)]);
+        assert!(app.stagger.is_none());
+        assert_eq!(app.s.state, state);
+        assert_eq!(app.frame_sel, selection);
     }
 
     #[test]
