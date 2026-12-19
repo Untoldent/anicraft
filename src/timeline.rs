@@ -688,6 +688,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
     let scroll = app.tl_scroll;
     let first = scroll.floor() as u32;
+    if let Some(draft) = &mut app.stagger {
+        let visible = rows.get(first_row..first_row + rows_visible).unwrap_or_default();
+        draft.prepare(&app.s, visible, first..first + visible_cols + 1, padding_target);
+    }
     let x_of = |f: u32| grid.left() + pad + (f as f32 - scroll) * cell_w;
     // The padding is dead space: a click there means frame 1, never a frame before it.
     let frame_at = |x: f32| ((x - grid.left() - pad) / cell_w + scroll).floor().max(0.0) as u32;
@@ -1219,14 +1223,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         }
         // Spans are solid square blocks, separated by a one-pixel gap rather than outlines:
         // mint holds artwork, violet tweens, graphite is empty. Marks on them are ink.
-        for (ki, k) in layer.keyframes.iter().enumerate() {
-            if k.end() < first || k.start > first + visible_cols {
-                continue;
-            }
+        // Paint one set of glyphs. A draft replaces the row's keys, including
+        // downstream ripple changes, but never changes the editing target.
+        let preview = app.stagger.as_ref().and_then(|draft| draft.preview_row(layer.id));
+        let keys = preview.map_or(&layer.keyframes, |row| &row.keys);
+        let begin = keys.partition_point(|k| k.end() < first);
+        for (ki, k) in keys.iter().enumerate().skip(begin).take_while(|(_, k)| k.start <= first + visible_cols) {
             let x0 = x_of(k.start);
             let x1 = x_of(k.end());
             let span = Rect::from_min_max(pos2(x0, y + 3.0), pos2(x1 - 1.0, y + rh - 3.0));
-            let next_adjacent = layer.keyframes.get(ki + 1).is_some_and(|n| n.start == k.end());
+            let next_adjacent = keys.get(ki + 1).is_some_and(|n| n.start == k.end());
             let motion = k.motion.as_ref();
             let tweened = k.tween.is_some() && next_adjacent && motion.is_none();
             let empty = k.elements.is_empty();
@@ -1239,10 +1245,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             } else {
                 T.span
             };
-            let mark = if empty && !tweened { T.text } else { T.ink };
             cp.rect_filled(span, SQUARE, fill);
+            if let Some(row) = preview {
+                row.highlight(&cp, span, k, x_of);
+            }
+            let ink = |frame, normal| preview.map_or(normal, |row| row.mark(frame, empty, normal));
+            let mark = ink(k.start, if empty && !tweened { T.text } else { T.ink });
             // A muted layer's waveform is faint (ADR 0039).
-            let wave = if layer.muted { T.text_faint } else if empty && !tweened { T.waveform } else { T.ink };
+            let wave = if layer.muted { T.text_faint } else if empty && !tweened { T.waveform } else { mark };
             if let Some(fs) = &k.sound
                 && !waveform(&cp, &app.s.doc, fs, k, span, x0, cell_w, wave)
             {
@@ -1250,6 +1260,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
             }
             let kc = pos2(x0 + cell_w * 0.5, y + rh * 0.5);
+            let scale = if preview.is_some() { (cell_w / 10.0).min(1.0) } else { 1.0 };
             if let Some(m) = motion {
                 // Property keyframes: small diamonds where any property has a key. A frame a
                 // motion path point is pinned to (ADR 0049) has a larger one with a hole, as the
@@ -1258,16 +1269,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 for f in m.key_frames().into_iter().filter(|f| *f > 0 && *f < k.duration) {
                     let c = pos2(x_of(k.start + f) + cell_w * 0.5, kc.y);
                     let pinned = pins.iter().any(|p| p.frame == f);
-                    let r = (cell_w * 0.35).clamp(2.5, 4.5) + if pinned { 1.0 } else { 0.0 };
-                    cp.add(egui::Shape::convex_polygon(vec![c + vec2(0.0, -r), c + vec2(r, 0.0), c + vec2(0.0, r), c + vec2(-r, 0.0)], T.ink, Stroke::NONE));
+                    let r = ((cell_w * 0.35).clamp(2.5, 4.5) + if pinned { 1.0 } else { 0.0 }) * scale;
+                    cp.add(egui::Shape::convex_polygon(vec![c + vec2(0.0, -r), c + vec2(r, 0.0), c + vec2(0.0, r), c + vec2(-r, 0.0)], ink(k.start + f, T.ink), Stroke::NONE));
                     if pinned {
                         cp.circle_filled(c, r * 0.4, T.tween_motion);
                     }
                 }
             } else if tweened && k.duration > 1 {
-                let end = pos2(x1 - cell_w * 0.5 - 4.0, kc.y);
-                cp.line_segment([kc + vec2(5.0, 0.0), end], Stroke::new(1.5, T.tween_line));
-                cp.add(egui::Shape::convex_polygon(vec![end + vec2(0.0, -3.5), end + vec2(5.0, 0.0), end + vec2(0.0, 3.5)], T.tween_line, Stroke::NONE));
+                let end = pos2(x1 - cell_w * 0.5 - 4.0 * scale, kc.y);
+                let line = ink(k.start, T.tween_line);
+                cp.line_segment([kc + vec2(5.0 * scale, 0.0), end], Stroke::new(1.5, line));
+                cp.add(egui::Shape::convex_polygon(vec![end + vec2(0.0, -3.5), end + vec2(5.0 * scale, 0.0), end + vec2(0.0, 3.5)], ink(k.end() - 1, T.tween_line), Stroke::NONE));
             } else if k.tween.is_some() && motion.is_none() && !next_adjacent && k.duration > 1 {
                 // broken tween: dashed line
                 let mut x = kc.x + 6.0;
@@ -1276,13 +1288,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     x += 6.0;
                 }
             } else if k.duration > 1 {
-                let er = Rect::from_center_size(pos2(x1 - cell_w * 0.5 - 1.0, kc.y + 2.0), vec2(5.0, 7.0));
-                cp.rect_stroke(er, 0.0, Stroke::new(1.2, mark), StrokeKind::Inside);
+                let er = Rect::from_center_size(pos2(x1 - cell_w * 0.5 - scale, kc.y + 2.0), vec2(5.0 * scale, 7.0));
+                let end_mark = ink(k.end() - 1, if empty { T.text } else { T.ink });
+                cp.rect_stroke(er, 0.0, Stroke::new(1.2, end_mark), StrokeKind::Inside);
             }
             if empty {
-                cp.circle_stroke(kc, 3.5, Stroke::new(1.5, mark));
+                cp.circle_stroke(kc, 3.5 * scale, Stroke::new((1.5 * scale).max(0.8), mark));
             } else {
-                cp.circle_filled(kc, 4.0, mark);
+                cp.circle_filled(kc, 4.0 * scale, mark);
             }
             // Keyframes that run actions carry an "a" after the dot (Animate puts one there too).
             let after = if k.script.is_some() {
@@ -1301,11 +1314,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         {
             let (f0, f1) = sel.frames();
             let r = Rect::from_min_max(pos2(x_of(f0), y + 1.0), pos2(x_of(f1 + 1) - 1.0, y + rh - 1.0));
-            cp.rect_filled(r, SQUARE, T.selection.gamma_multiply(0.28));
+            if preview.is_none() {
+                cp.rect_filled(r, SQUARE, T.selection.gamma_multiply(0.28));
+            }
             cp.rect_stroke(r, SQUARE, Stroke::new(2.0, T.selection), StrokeKind::Inside);
         }
-        if let Some(draft) = &app.stagger {
-            crate::stagger_ui::paint(draft, layer, &cp, cells, x_of, first..first + visible_cols + 1, padding_target);
+        if let Some(row) = preview {
+            row.accents(&cp, cells, x_of);
         }
         // Where a keyframe drag would drop them: shifted in time and, across rows, onto this row.
         if let (TlDrag::Move { by, rows_by, .. }, Some(sel)) = (app.tl_drag, app.frame_sel)
@@ -2067,18 +2082,23 @@ fn frame_nodes(app: &mut App, ui: &mut egui::Ui, grid: &egui::Response, layer: &
     let ctx = ui.ctx().clone();
     let child = ui.new_child(egui::UiBuilder::new().id_salt(("frame_list", layer.id.0)).accessibility_parent(grid.id).max_rect(grid.rect).sense(Sense::hover()));
     let ak = |r: Rect| egui::accesskit::Rect { x0: r.min.x.into(), y0: r.min.y.into(), x1: r.max.x.into(), y1: r.max.y.into() };
-    let total = layer.keyframes.len();
+    let preview = app.stagger.as_ref().and_then(|d| d.preview_row(layer.id));
+    let keys = preview.map_or(&layer.keyframes, |row| &row.keys);
+    // The cached neighbours establish adjacency, but aren't part of the visible preview list.
+    let begin = if preview.is_some() { keys.partition_point(|k| x_of(k.end()) <= grid.rect.left()) } else { 0 };
+    let end = if preview.is_some() { keys.partition_point(|k| x_of(k.start) < grid.rect.right()) } else { keys.len() };
+    let total = end.saturating_sub(begin);
     ctx.accesskit_node_builder(child.unique_id(), |n| {
         n.set_role(Role::List);
         n.set_label(trn!("{n} keyframe span on {name}", "{n} keyframe spans on {name}", total, name = layer.name));
         n.set_bounds(ak(grid.rect));
     });
     let mut goto = None;
-    for (ki, k) in layer.keyframes.iter().enumerate().take(MAX_SPAN_NODES) {
+    for (ki, k) in keys.iter().enumerate().skip(begin).take(total.min(MAX_SPAN_NODES)) {
         let id = child.unique_id().with(("span", k.start));
         let r = Rect::from_min_max(pos2(x_of(k.start), y), pos2(x_of(k.end()), y + ROW_H)).intersect(grid.rect);
         child.interact(Rect::from_center_size(r.center(), egui::Vec2::ZERO), id, Sense::hover());
-        let next_adjacent = layer.keyframes.get(ki + 1).is_some_and(|n| n.start == k.end());
+        let next_adjacent = keys.get(ki + 1).is_some_and(|n| n.start == k.end());
         let name = span_text(k, next_adjacent);
         ctx.accesskit_node_builder(id, |n| {
             n.set_role(Role::ListItem);
@@ -2087,9 +2107,11 @@ fn frame_nodes(app: &mut App, ui: &mut egui::Ui, grid: &egui::Response, layer: &
             if r.is_positive() {
                 n.set_bounds(ak(r));
             }
-            n.set_position_in_set(ki + 1);
+            n.set_position_in_set(ki - begin + 1);
             n.set_size_of_set(total);
-            n.add_action(Action::Click);
+            if app.stagger.is_none() {
+                n.add_action(Action::Click);
+            }
         });
         if ctx.input(|i| i.has_accesskit_action_request(id, Action::Click)) {
             goto = Some(k.start);

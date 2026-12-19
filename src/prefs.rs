@@ -158,6 +158,7 @@ pub struct Prefs {
     pub timeline_parenting: bool,
     pub(crate) stagger_hold_first: bool,
     pub(crate) stagger_overwrite: bool,
+    pub(crate) stagger_stretch_tweens: bool,
     pub(crate) stagger_padding: crate::stagger_ui::Padding,
     /// Keyboard shortcuts the user changed: action id → its full list of keys (empty =
     /// unbound). Actions not listed keep their defaults (`keymap`).
@@ -282,6 +283,7 @@ impl Default for Prefs {
             timeline_parenting: false,
             stagger_hold_first: false,
             stagger_overwrite: false,
+            stagger_stretch_tweens: false,
             stagger_padding: Default::default(),
             shortcuts: Default::default(),
             autosave: true,

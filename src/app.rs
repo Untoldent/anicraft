@@ -1179,6 +1179,20 @@ impl App {
         Some(v)
     }
 
+    /// Local and live commands must leave the Timeline selection at the same history state.
+    pub(crate) fn execute_with_frame_selection(&mut self, id: &str, params: &Value) -> anicraft_engine::Result<Value> {
+        let navigating = matches!(id, "edit.undo" | "edit.redo");
+        let history = (navigating || self.restored_stagger.is_some()).then(|| crate::stagger_ui::HistoryNavigation::capture(self));
+        let state = self.s.state;
+        let value = self.s.execute(id, params)?;
+        if let Some(history) = history
+            && (navigating || self.s.state != state || matches!(id, "scene.select" | "scene.prev" | "scene.next" | "symbol.edit" | "symbol.exit"))
+        {
+            history.finish(self, id == "edit.undo");
+        }
+        Ok(value)
+    }
+
     pub fn run(&mut self, id: &str, params: Value) -> Option<Value> {
         if self.stagger.is_some() { return None; }
         if self.s.array_preview_active() && let Some(redo) = crate::array_panel::history_action(id) {
@@ -1190,9 +1204,7 @@ impl App {
         // Strokes still on their way in are painted first: commands run in the order they
         // were asked for (ADR 0129).
         crate::ink::flush(self);
-        let history = matches!(id, "edit.undo" | "edit.redo").then(|| crate::stagger_ui::HistoryNavigation::capture(self));
-        let revision = self.s.revision;
-        let result = self.s.execute(id, &params);
+        let result = self.execute_with_frame_selection(id, &params);
         if platform::WEB && id.starts_with("file.") {
             // In a browser, what a save or an export wrote is in memory: hand it to the
             // browser as downloads (ADR 0036).
@@ -1208,11 +1220,6 @@ impl App {
         }
         match result {
             Ok(v) => {
-                if let Some(history) = history {
-                    history.finish(self, id == "edit.undo");
-                } else if self.s.revision != revision || matches!(id, "scene.select" | "scene.prev" | "scene.next" | "symbol.edit" | "symbol.exit") {
-                    self.restored_stagger = None;
-                }
                 self.array_panel.check_draft(&self.s);
                 if matches!(id, "edit.copy" | "edit.cut" | "timeline.copy_frames" | "timeline.cut_frames" | "frames.copy" | "frames.cut") {
                     self.copied = true;
@@ -5427,7 +5434,7 @@ impl App {
         crate::remote::poll(self, &ctx);
         self.poll_font_scan(&ctx);
         self.follow_system_look(&ctx);
-        if let Some(p) = platform::picked_file() {
+        if self.stagger.is_none() && let Some(p) = platform::picked_file() {
             self.open_picked(p);
         }
         // Documents the system handed over while running (macOS: Finder, the Dock; ADR 0062).

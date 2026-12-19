@@ -903,7 +903,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         app.drag = Drag::None;
     }
     // A polygon in progress: Enter closes it, Backspace takes a corner back, Esc cancels.
-    crate::lasso::keys(app, ui, shift, multi);
+    if app.stagger.is_none() {
+        crate::lasso::keys(app, ui, shift, multi);
+    }
 
     if resp.drag_stopped() {
         match app.drag {

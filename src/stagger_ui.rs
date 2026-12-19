@@ -12,7 +12,7 @@ use serde_json::json;
 use std::time::Duration;
 
 pub(crate) const COMMAND: &str = "timeline.stagger_frames";
-use anicraft_engine::cmds_stagger::MAX_INTERVAL;
+use anicraft_engine::cmds_stagger::{MAX_INTERVAL, stretchable_tween};
 const EDGE_DELAY: f64 = 0.5;
 const EDGE_REPEAT: f64 = 0.1;
 const WHEEL_POINTS_PER_FRAME: f32 = 40.0;
@@ -57,6 +57,7 @@ struct Settings {
     interval: i32,
     hold_first: bool,
     overwrite: bool,
+    stretch_tweens: bool,
     padding: Padding,
 }
 
@@ -82,6 +83,7 @@ pub(crate) struct Draft {
     focus: bool,
     interval_field: Option<egui::Id>,
     error: Option<String>,
+    preview: Preview,
 }
 
 pub(crate) fn enabled(app: &App) -> bool {
@@ -107,9 +109,18 @@ fn initial_capacity(selection: FrameSel) -> i32 {
     (last - first + 1).min(MAX_INTERVAL) as i32
 }
 
+fn timeline_folded(app: &App) -> bool {
+    matches!(app.dock.place(Panel::Timeline), Some(crate::dock::Place::Docked { side, group, .. })
+        if side.stacks() && !app.dock.zone(side).collapsed && app.dock.zone(side).groups.get(group).is_some_and(|g| g.folded))
+}
+
 pub(crate) fn open(app: &mut App) {
     let Some(source) = app.frame_sel.filter(|_| enabled(app)) else { return };
     app.show_panel(Panel::Timeline);
+    if timeline_folded(app) {
+        app.dock.show(Panel::Timeline);
+        app.dock_changed();
+    }
     app.playing = false;
     let rows = crate::timeline::stagger_rows(app, source);
     app.stagger = Some(Draft {
@@ -122,6 +133,7 @@ pub(crate) fn open(app: &mut App) {
         settings: Settings {
             hold_first: app.prefs.stagger_hold_first,
             overwrite: app.prefs.stagger_overwrite,
+            stretch_tweens: app.prefs.stagger_stretch_tweens,
             padding: app.prefs.stagger_padding,
             ..Settings::default()
         },
@@ -133,6 +145,7 @@ pub(crate) fn open(app: &mut App) {
         focus: true,
         interval_field: None,
         error: None,
+        preview: Preview::default(),
     });
 }
 
@@ -143,6 +156,7 @@ impl Draft {
 
     fn current(&self, app: &App) -> bool {
         app.panel_visible(Panel::Timeline)
+            && !timeline_folded(app)
             && app.tabs.active_id() == self.tab
             && app.s.revision == self.revision
             && app.s.scene == self.scene
@@ -166,13 +180,28 @@ impl Draft {
         rank as u64 * u64::from(self.settings.interval.unsigned_abs())
     }
 
+    // Participating ids are in Timeline order, including short and keyless rows.
+    fn layers<'a>(&'a self, timeline: &'a anicraft_engine::doc::Timeline) -> impl Iterator<Item = (usize, &'a Layer)> {
+        let mut layers = timeline.layers.iter();
+        self.rows.iter().enumerate().filter_map(move |(row, id)| {
+            layers.find(|layer| layer.id == *id).map(|layer| (row, layer.as_ref()))
+        })
+    }
+
+    fn stretch_available(&self, s: &anicraft_engine::Session) -> bool {
+        let start = self.source.frames().0;
+        // At zero either direction is still possible, so neither end is anchored yet.
+        !self.settings.overwrite && self.layers(s.timeline()).any(|(row, layer)| {
+            (self.settings.interval == 0 || self.delay(row) != 0) && stretchable_tween(layer, start).is_some()
+        })
+    }
+
     /// The symmetric rail must be safe for either direction. A row without an
     /// edit at the selection start retains its rank but adds no displacement bound.
     fn limits(&self, app: &App) -> [i32; 2] {
         let (start, last) = self.source.frames();
         let mut limits = [MAX_INTERVAL; 2];
-        for (i, id) in self.rows.iter().enumerate() {
-            let Some(layer) = app.s.timeline().layer(*id) else { return [0; 2] };
+        for (i, layer) in self.layers(app.s.timeline()) {
             if layer.end_frame() <= start {
                 continue;
             }
@@ -323,7 +352,7 @@ impl Draft {
         if self.settings.padding == Padding::None || self.settings.interval == 0 {
             return 0;
         }
-        self.rows.iter().enumerate().filter_map(|(row, id)| self.displaced_end(timeline.layer(*id)?, row)).max().unwrap_or(0)
+        self.layers(timeline).filter_map(|(row, layer)| self.displaced_end(layer, row)).max().unwrap_or(0)
     }
 
     fn padding_span(&self, layer: &Layer, row: usize, target: u32) -> Option<(u32, u32)> {
@@ -335,11 +364,8 @@ impl Draft {
         if self.settings.interval == 0 {
             return 0;
         }
-        self.rows
-            .iter()
-            .enumerate()
-            .filter_map(|(row, id)| {
-                let layer = timeline.layer(*id)?;
+        self.layers(timeline)
+            .filter_map(|(row, layer)| {
                 let end = self.displaced_end(layer, row)?;
                 let destructive = self.settings.overwrite && layer.end_frame() > self.source.frames().0;
                 Some(end.max(self.placement_at(row).filter(|_| destructive).map_or(0, |p| p.end)))
@@ -482,7 +508,8 @@ fn commit(app: &mut App, ctx: &Context) {
     if let Some(result) = app.run(
         COMMAND,
         json!({"layers": layers, "frame": start, "count": last + 1 - start, "interval": draft.settings.interval,
-        "hold_first": draft.settings.hold_first, "overwrite": draft.settings.overwrite, "padding": draft.settings.padding.key()}),
+        "hold_first": draft.settings.hold_first, "overwrite": draft.settings.overwrite,
+        "stretch_tweens": draft.settings.stretch_tweens && draft.stretch_available(&app.s), "padding": draft.settings.padding.key()}),
     ) {
         app.frame_sel = None;
         app.restored_stagger = None;
@@ -576,7 +603,7 @@ pub(crate) fn controls(app: &mut App, ctx: &Context) {
                 crate::a11y::focus_ring(ui, &hold);
                 crate::a11y::focus_ring(ui, &overwrite);
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(tr!("Padding"));
                 egui::ComboBox::from_id_salt("stagger_padding")
                     .selected_text(draft.settings.padding.label())
@@ -587,6 +614,18 @@ pub(crate) fn controls(app: &mut App, ctx: &Context) {
                     })
                     .response
                     .set_name(tr!("Padding"));
+                // The disabled control is always clear. Keep the user's choice
+                // separately so reversing direction or leaving Overwrite restores it.
+                let available = limits[0] > 0 && draft.stretch_available(&app.s);
+                let mut checked = available && draft.settings.stretch_tweens;
+                let hint = tr!("When inserting frames inside a tween, extend its duration rather than splitting it.");
+                let stretch = ui.add_enabled_ui(available, |ui| {
+                    crate::theme::checkbox(ui, &mut checked, tr!("Stretch tweens"))
+                }).inner.on_hover_text(hint).on_disabled_hover_text(hint);
+                crate::a11y::focus_ring(ui, &stretch);
+                if available && stretch.changed() {
+                    draft.settings.stretch_tweens = checked;
+                }
             });
             ui.separator();
             let current_limit = ui
@@ -600,6 +639,7 @@ pub(crate) fn controls(app: &mut App, ctx: &Context) {
                     let current_limit = limits[usize::from(draft.settings.overwrite)];
                     if current_limit != limit {
                         draft.set_interval(draft.settings.interval, current_limit);
+                        announce |= draft.settings.interval != before.interval;
                         draft.slider_drag = None;
                         ui.ctx().request_repaint();
                     }
@@ -614,6 +654,9 @@ pub(crate) fn controls(app: &mut App, ctx: &Context) {
                 let bounds = (current_limit == 0).then(|| tr!("There is no room to stagger these frames. Select fewer frames or layers."));
                 if let Some(error) = bounds.or(draft.error.as_deref()) {
                     ui.label(text(Type::Caption, error).color(T.error));
+                    if announce && bounds.is_some() {
+                        app.status_err(error);
+                    }
                 } else {
                     let summary = draft.summary();
                     let mode = if draft.settings.overwrite { tr!("Replace lead-in and destination frames") } else { tr!("Shift later frames right") };
@@ -631,9 +674,11 @@ pub(crate) fn controls(app: &mut App, ctx: &Context) {
     if draft.settings.padding != app.prefs.stagger_padding
         || draft.settings.hold_first != app.prefs.stagger_hold_first
         || draft.settings.overwrite != app.prefs.stagger_overwrite
+        || draft.settings.stretch_tweens != app.prefs.stagger_stretch_tweens
     {
         app.prefs.stagger_hold_first = draft.settings.hold_first;
         app.prefs.stagger_overwrite = draft.settings.overwrite;
+        app.prefs.stagger_stretch_tweens = draft.settings.stretch_tweens;
         app.prefs.stagger_padding = draft.settings.padding;
         app.save_prefs();
     }
@@ -647,48 +692,134 @@ pub(crate) fn controls(app: &mut App, ctx: &Context) {
     }
 }
 
-/// Paint on the existing clipped row painter and use the same frame coordinates as its cells.
-pub(crate) fn paint(
-    draft: &Draft,
-    layer: &Layer,
-    painter: &Painter,
-    cells: Rect,
-    x_of: impl Fn(u32) -> f32,
-    visible: std::ops::Range<u32>,
-    padding_target: u32,
-) {
-    let Some(row) = draft.rows.iter().position(|id| *id == layer.id) else { return };
-    let (source, _) = draft.source.frames();
-    let bounds = |a, b| Rect::from_min_max(pos2(x_of(a), cells.top() + 2.0), pos2(x_of(b) - 1.0, cells.bottom() - 2.0));
-    if let Some((start, stop)) = draft.padding_span(layer, row, padding_target) {
-        let padding = bounds(start, stop);
-        let color = if draft.settings.padding == Padding::Held { T.accent } else { T.text_dim };
-        painter.rect_filled(padding, 1.0, color.gamma_multiply(0.14));
-        painter.line_segment([padding.left_top(), padding.right_top()], Stroke::new(1.0, color));
+/// The draft already pins the revision, selection and row order. Keep only the
+/// visible window, and reuse its keys across repaints and fractional scrolling.
+#[derive(Default)]
+struct Preview {
+    settings: Settings,
+    frames: std::ops::Range<u32>,
+    layers: Vec<usize>,
+    rows: std::collections::HashMap<LayerId, PreviewRow>,
+}
+
+pub(crate) struct PreviewRow {
+    pub keys: Vec<std::sync::Arc<anicraft_engine::doc::Keyframe>>,
+    moved: Option<Placement>,
+    lead: Option<(u32, u32)>,
+    padding: Option<(u32, u32)>,
+    settings: Settings,
+}
+
+impl Draft {
+    pub(crate) fn prepare(&mut self, s: &anicraft_engine::Session, layers: &[usize], frames: std::ops::Range<u32>, target: u32) {
+        if self.preview.settings == self.settings && self.preview.frames == frames && self.preview.layers == layers {
+            return;
+        }
+        self.preview.rows.clear();
+        self.preview.settings = self.settings;
+        self.preview.frames = frames.clone();
+        self.preview.layers.clear();
+        self.preview.layers.extend_from_slice(layers);
+        if self.settings.interval == 0 {
+            return;
+        }
+        let (start, last) = self.source.frames();
+        for &index in layers {
+            let Some(layer) = s.timeline().layers.get(index) else { continue };
+            let Some(row) = self.rows.iter().position(|id| *id == layer.id) else { continue };
+            let moved = self.placement_at(row).filter(|_| layer.end_frame() > start);
+            let padding = self.padding_span(layer, row, target);
+            if moved.is_none() && padding.is_none() {
+                continue;
+            }
+            let edit = anicraft_engine::cmds_stagger::RowEdit {
+                selection: start..last + 1,
+                delay: moved.map_or(0, |p| p.start - start),
+                hold: self.settings.hold_first,
+                overwrite: self.settings.overwrite,
+                stretch_tweens: self.settings.stretch_tweens,
+            };
+            let pad = padding.map(|(_, stop)| (stop, self.settings.padding == Padding::Held));
+            let keys = match edit.preview(s, layer, frames.clone(), pad) {
+                Ok(keys) => keys,
+                Err(error) => {
+                    self.preview.rows.clear();
+                    self.error = Some(crate::i18n::t_dyn(&error.to_string()).into_owned());
+                    return;
+                }
+            };
+            // A stretched tween occupies the insertion itself, with no separate lead-in.
+            let (moved, lead) = if edit.stretch_tweens && !edit.overwrite && stretchable_tween(layer, start).is_some() {
+                (moved.map(|p| Placement { start, ..p }), None)
+            } else {
+                (moved, moved.map(|p| (start, p.start)))
+            };
+            self.preview.rows.insert(layer.id, PreviewRow { keys, moved, lead, padding, settings: self.settings });
+        }
     }
-    let Some(place) = draft.placement_at(row).filter(|_| layer.end_frame() > source) else { return };
-    if draft.settings.hold_first || draft.settings.overwrite {
-        let lead = bounds(source, place.start);
-        let color = if draft.settings.hold_first { T.accent } else { T.text_dim };
-        painter.rect_filled(lead, 1.0, color.gamma_multiply(0.2));
-        painter.line_segment([lead.left_bottom(), lead.right_bottom()], Stroke::new(1.0, color));
+
+    pub(crate) fn preview_row(&self, id: LayerId) -> Option<&PreviewRow> {
+        self.preview.rows.get(&id)
     }
-    let delay = place.start - source;
-    if draft.settings.overwrite {
-        let footprint = bounds(place.start, place.end);
-        painter.line_segment([footprint.left_bottom(), footprint.right_bottom()], Stroke::new(1.0, T.text_dim));
+}
+
+impl PreviewRow {
+    // Empty padding creates a key, while held padding can lengthen the
+    // moved key itself. Neither is part of the selected material.
+    fn material(&self) -> Option<Placement> {
+        let mut span = self.moved?;
+        if let Some((start, _)) = self.padding {
+            span.end = span.end.min(start);
+        }
+        Some(span)
     }
-    let Some((from, to)) = anicraft_engine::cmds_stagger::selected_material(layer, source, draft.source.frames().1 + 1) else { return };
-    let (from, to) = (from + delay, to + delay);
-    let moved = bounds(from, to);
-    if !moved.intersects(cells) {
-        return;
+
+    /// Tint only the selected part of this exposure. Its actual dot and end
+    /// can lie outside the tint when a hold or a continuation crosses the cut.
+    pub(crate) fn highlight(&self, painter: &Painter, span: Rect, key: &anicraft_engine::doc::Keyframe, x_of: impl Fn(u32) -> f32) {
+        let Some(place) = self.material() else { return };
+        let from = place.start.max(key.start);
+        let to = place.end.min(key.end());
+        if from >= to {
+            return;
+        }
+        let moved = Rect::from_min_max(pos2(x_of(from), span.top()), pos2(x_of(to) - 1.0, span.bottom()));
+        painter.rect_filled(moved, 0.0, if key.elements.is_empty() { T.span_empty } else { T.selection });
+        painter.rect_filled(moved, 0.0, T.selection.gamma_multiply(0.25));
+        painter.rect_stroke(moved, 0.0, Stroke::new(1.0, T.selection), StrokeKind::Inside);
     }
-    painter.rect_filled(moved, 1.0, T.selection.gamma_multiply(0.25));
-    painter.rect_stroke(moved, 1.0, Stroke::new(1.5, T.selection), StrokeKind::Inside);
-    for f in (from + 1).max(visible.start)..to.min(visible.end) {
-        let x = x_of(f);
-        painter.line_segment([pos2(x, moved.bottom() - 4.0), pos2(x, moved.bottom())], Stroke::new(1.0, T.selection));
+
+    pub(crate) fn mark(&self, frame: u32, empty: bool, normal: egui::Color32) -> egui::Color32 {
+        if !self.material().is_some_and(|p| (p.start..p.end).contains(&frame)) {
+            return normal;
+        }
+        if empty {
+            T.text
+        } else if crate::theme::contrast(T.selection, T.on_fill) >= 3.0 {
+            T.on_fill
+        } else {
+            T.text
+        }
+    }
+
+    pub(crate) fn accents(&self, painter: &Painter, cells: Rect, x_of: impl Fn(u32) -> f32) {
+        let bounds = |a, b| Rect::from_min_max(pos2(x_of(a), cells.top() + 2.0), pos2(x_of(b) - 1.0, cells.bottom() - 2.0));
+        if let Some((start, stop)) = self.padding {
+            let padding = bounds(start, stop);
+            let color = if self.settings.padding == Padding::Held { T.accent } else { T.text_dim };
+            painter.rect_filled(padding, 1.0, color.gamma_multiply(0.14));
+            painter.line_segment([padding.left_top(), padding.right_top()], Stroke::new(1.0, color));
+        }
+        if let Some((start, end)) = self.lead && (self.settings.hold_first || self.settings.overwrite) {
+            let lead = bounds(start, end);
+            let color = if self.settings.hold_first { T.accent } else { T.text_dim };
+            painter.rect_filled(lead, 1.0, color.gamma_multiply(0.2));
+            painter.line_segment([lead.left_bottom(), lead.right_bottom()], Stroke::new(1.0, color));
+        }
+        if let Some(place) = self.moved && self.settings.overwrite {
+            let footprint = bounds(place.start, place.end);
+            painter.line_segment([footprint.left_bottom(), footprint.right_bottom()], Stroke::new(1.0, T.text_dim));
+        }
     }
 }
 
@@ -744,6 +875,64 @@ mod tests {
 
     fn key(key: Key) -> Event {
         Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }
+    }
+
+    #[test]
+    fn stagger_unfolds_a_side_timeline_and_releases_the_draft_when_folded_again() {
+        use crate::dock::{Place, Side, Target};
+        let (mut app, ctx, _) = selected();
+        app.dock.move_to(Panel::Timeline, Target::Split { side: Side::Right, before: None });
+        let Some(Place::Docked { side, group, .. }) = app.dock.place(Panel::Timeline) else { panic!("side dock") };
+        app.dock.zone_mut(side).groups[group].folded = true;
+        app.invoke(COMMAND);
+        assert!(!app.dock.zone(side).groups[group].folded);
+        node(&ctx, &mut app, "Stagger interval slider");
+        app.dock.zone_mut(side).groups[group].folded = true;
+        frame(&ctx, &mut app, vec![]);
+        assert!(app.stagger.is_none());
+        assert!(app.run("timeline.goto", json!({"frame": 7})).is_some());
+    }
+
+    #[test]
+    fn stagger_keeps_polygon_corners_while_editing_the_interval() {
+        let (mut app, ctx, _) = selected();
+        app.tool = crate::app::Tool::Lasso;
+        app.lasso_mode = crate::lasso::Mode::Polygon;
+        let xf = crate::pathtools::Xf { origin: Pos2::ZERO, zoom: 1.0 };
+        for x in [12.0, 40.0] {
+            crate::lasso::click(&mut app, anicraft_engine::geom::Vec2::new(x, 20.0), xf, false, false);
+        }
+        assert!(crate::lasso::placing(&app));
+        let corners = app.lasso.clone();
+        app.invoke(COMMAND);
+        for k in [Key::Backspace, Key::Enter] {
+            frame(&ctx, &mut app, vec![key(k)]);
+            assert!(app.stagger.is_some());
+            assert_eq!(app.lasso, corners);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn stagger_live_commands_respect_the_draft_and_follow_local_history() {
+        use crate::remote::live_command;
+        let (mut app, ctx, rows) = selected();
+        let source = app.frame_sel;
+        let state = app.s.state;
+        app.invoke(COMMAND);
+        let rename = json!({"layer": rows[0].0, "name": "Remote"});
+        assert!(live_command(&mut app, "layer.rename", &rename).is_err());
+        assert_eq!(app.s.state, state);
+        set(&ctx, &mut app, "Stagger interval slider", 3.0);
+        action(&ctx, &mut app, "Commit", Action::Click, None);
+        live_command(&mut app, "edit.undo", &json!({})).expect("live undo");
+        assert_eq!(app.frame_sel, source);
+        live_command(&mut app, "edit.redo", &json!({})).expect("live redo");
+        assert!(app.frame_sel.is_none());
+        app.invoke("edit.undo");
+        assert_eq!(app.frame_sel, source);
+        live_command(&mut app, "layer.rename", &rename).expect("new branch");
+        assert!(app.frame_sel.is_none());
     }
 
     #[test]
@@ -845,6 +1034,105 @@ mod tests {
     }
 
     #[test]
+    fn stagger_stretch_preference_survives_anchor_and_mode_changes_until_reset() {
+        use egui::accesskit::Toggled;
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, Session::new(anicraft_engine::doc::sample::demo()), Some("unused.png".into()));
+        let layers = &app.s.timeline().layers;
+        let (ball, star) = (layers[0].id, layers[1].id);
+        let source = FrameSel { anchor: (ball, 5), head: (star, 14) };
+        app.frame_sel = Some(source);
+        app.s.set_frame(8);
+        let check = |app: &mut App, disabled, toggled| {
+            let control = node(&ctx, app, "Stretch tweens").1;
+            assert_eq!(control.is_disabled(), disabled);
+            assert_eq!(control.toggled(), Some(toggled));
+        };
+        let interval = |app: &mut App, value| set(&ctx, app, "Stagger interval slider", value);
+        let click = |app: &mut App, label: &str| action(&ctx, app, label, Action::Click, None);
+        let original = app.s.doc.clone();
+        let history = app.s.history_len();
+        open(&mut app);
+        check(&mut app, false, Toggled::False);
+        click(&mut app, "Stretch tweens");
+        check(&mut app, false, Toggled::True);
+        assert!(node(&ctx, &mut app, "Commit").1.is_disabled());
+        commit(&mut app, &ctx);
+        assert_eq!(app.s.doc, original);
+        assert_eq!(app.s.history_len(), history);
+        assert_eq!(app.frame_sel, Some(source));
+        open(&mut app);
+        check(&mut app, false, Toggled::True);
+        interval(&mut app, -4.0);
+        check(&mut app, false, Toggled::True);
+        interval(&mut app, 0.0);
+        check(&mut app, false, Toggled::True);
+        click(&mut app, "Overwrite frames");
+        check(&mut app, true, Toggled::False);
+        click(&mut app, "Overwrite frames");
+        check(&mut app, false, Toggled::True);
+        interval(&mut app, 4.0); // Only the untweened Star moves.
+        check(&mut app, true, Toggled::False);
+        interval(&mut app, -4.0);
+        check(&mut app, false, Toggled::True);
+        click(&mut app, "Overwrite frames");
+        check(&mut app, true, Toggled::False);
+        click(&mut app, "Cancel");
+        let saved = serde_json::to_string(&app.prefs).expect("save");
+        app.prefs = serde_json::from_str(&saved).expect("reload");
+        assert!(app.prefs.stagger_stretch_tweens);
+        app.frame_sel = Some(FrameSel { anchor: (ball, 0), ..source });
+        open(&mut app);
+        interval(&mut app, -4.0);
+        click(&mut app, "Overwrite frames");
+        check(&mut app, true, Toggled::False); // Authored start.
+        interval(&mut app, 0.0);
+        check(&mut app, true, Toggled::False);
+        click(&mut app, "Cancel");
+        app.frame_sel = Some(source);
+        open(&mut app);
+        interval(&mut app, -4.0);
+        check(&mut app, false, Toggled::True);
+        click(&mut app, "Overwrite frames");
+        click(&mut app, "Reset");
+        assert!(!app.prefs.stagger_stretch_tweens);
+        check(&mut app, false, Toggled::False);
+        interval(&mut app, -4.0);
+        check(&mut app, false, Toggled::False);
+    }
+
+    #[test]
+    fn stagger_stretch_preview_switches_between_an_interruption_and_one_continuous_tween() {
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, Session::new(anicraft_engine::doc::sample::demo()), Some("unused.png".into()));
+        app.dock.bottom.size = Some(340.0);
+        let layers = &app.s.timeline().layers;
+        let (ball, sun) = (layers[0].id, layers[2].id);
+        let original = app.s.doc.clone();
+        app.frame_sel = Some(FrameSel { anchor: (ball, 5), head: (sun, 14) });
+        app.s.set_frame(8);
+        open(&mut app);
+        set(&ctx, &mut app, "Stagger interval slider", 4.0);
+        action(&ctx, &mut app, "Hold first frame", Action::Click, None);
+        let split = app.stagger.as_ref().unwrap().preview_row(sun).unwrap();
+        assert_eq!(split.lead, Some((5, 13)));
+        assert!(split.keys.iter().any(|k| k.start == 5 && k.tween.is_none()));
+        action(&ctx, &mut app, "Stretch tweens", Action::Click, None);
+        let stretched = app.stagger.as_ref().unwrap().preview_row(sun).unwrap();
+        assert!(stretched.lead.is_none());
+        assert!(stretched.keys[0].tween.is_some());
+        assert_eq!(stretched.keys[0].end(), 32);
+        let expected = stretched.keys.clone();
+        assert_eq!(app.s.doc, original);
+        action(&ctx, &mut app, "Commit", Action::Click, None);
+        assert_eq!(app.s.timeline().layer(sun).unwrap().keyframes, expected);
+        app.invoke("edit.undo");
+        assert_eq!(app.s.doc, original);
+    }
+
+    #[test]
     fn stagger_remembers_checkbox_and_padding_preferences_without_editing_the_document() {
         let (mut app, ctx, _) = selected();
         let state = app.s.state;
@@ -892,6 +1180,11 @@ mod tests {
         frame(&ctx, &mut app, vec![]);
         assert_eq!(app.frame_sel, original);
         assert!(crate::menus::enabled(&app, COMMAND));
+        app.perform("file.new", crate::start::new_params(1280, 720, 24.0));
+        assert_ne!(app.tabs.active_id(), tab);
+        assert!(app.frame_sel.is_none() && app.restored_stagger.is_none());
+        assert!(crate::tabs::activate_id(&mut app, tab));
+        assert_eq!(app.frame_sel, original);
         frame(&ctx, &mut app, vec![shortcut(Key::Y)]);
         assert!(app.frame_sel.is_none(), "redo clears the restored rectangle");
         app.run("symbol.edit", json!({"symbol": symbol})).expect("edit symbol");
@@ -1029,6 +1322,24 @@ mod tests {
             navigate(&mut app, Key::Y, initial_position + 1);
             navigate(&mut app, Key::Y, initial_position + 2);
             assert_eq!(app.frame_sel, source);
+        }
+    }
+
+    #[test]
+    fn stagger_branch_edit_retires_only_the_recovered_rectangle() {
+        for reselect in [false, true] {
+            let (mut app, ctx, rows) = selected();
+            let source = app.frame_sel;
+            app.invoke(COMMAND);
+            set(&ctx, &mut app, "Stagger interval slider", 3.0);
+            action(&ctx, &mut app, "Commit", Action::Click, None);
+            app.invoke("edit.undo");
+            assert_eq!(app.frame_sel, source);
+            if reselect {
+                app.set_frame_selection(source);
+            }
+            app.run("layer.rename", json!({"layer": rows[0].0, "name": "New branch"})).expect("rename");
+            assert_eq!(app.frame_sel, if reselect { source } else { None });
         }
     }
 
@@ -1354,6 +1665,76 @@ mod tests {
     }
 
     #[test]
+    fn stagger_paints_one_set_of_key_and_end_marks_at_the_projected_cells() {
+        use anicraft_engine::doc::Keyframe;
+        use std::sync::Arc;
+        let (mut app, ctx, rows) = selected();
+        let demo = anicraft_engine::doc::sample::demo();
+        let art = demo.timeline(0).layers.iter().flat_map(|l| &l.keyframes).find(|k| !k.elements.is_empty()).expect("art");
+        app.s.layer = rows[1];
+        let layer = app.s.doc.timeline_mut(0).layer_mut(rows[1]).expect("row");
+        layer.keyframes = [(0, 4), (4, 3), (7, 4), (11, 4)].into_iter().map(|(start, duration)| {
+            let mut k = Keyframe::new(start, duration);
+            if start == 0 || start == 7 {
+                k.elements.clone_from(&art.elements);
+            }
+            Arc::new(k)
+        }).collect();
+        app.frame_sel = Some(FrameSel { anchor: (rows[0], 0), head: (rows[2], 14) });
+        app.invoke(COMMAND);
+        for interval in [3, -3] {
+            set(&ctx, &mut app, "Stagger interval slider", f64::from(interval));
+            for width in [4.0, 12.0, 28.0] {
+                app.tl_cell_w = width;
+                let out = frame(&ctx, &mut app, vec![]);
+                let geo = app.drop.timeline.as_ref().expect("geometry");
+                let y = geo.rows.iter().find(|(_, id)| *id == rows[1]).expect("row").0.center().y;
+                let cell = |x: f32| ((x - geo.x0) / geo.cell_w).floor() as i32;
+                let mut dots = Vec::new();
+                let mut ends = Vec::new();
+                for shape in out.shapes {
+                    match shape.shape {
+                        egui::Shape::Circle(c) if (c.center.y - y).abs() < 0.1 && c.center.x >= geo.x0 => {
+                            dots.push((cell(c.center.x), c.fill != egui::Color32::TRANSPARENT));
+                        }
+                        egui::Shape::Rect(r) if r.rect.left() >= geo.x0 && (r.rect.center().y - y - 2.0).abs() < 0.1
+                            && r.fill == egui::Color32::TRANSPARENT && r.rect.width() < geo.cell_w => ends.push(cell(r.rect.center().x)),
+                        _ => {}
+                    }
+                }
+                assert_eq!(dots, [(0, false), (3, true), (7, false), (10, true), (14, false)]);
+                assert_eq!(ends, [2, 6, 9, 13, 17]);
+                let tree = out.platform_output.accesskit_update.expect("accessibility tree");
+                let labels = tree.nodes.iter().filter_map(|(_, n)| n.label()).collect::<Vec<_>>();
+                assert!(labels.contains(&"Frames 4–7: keyframe") && labels.contains(&"Frames 8–10: blank keyframe"));
+            }
+        }
+    }
+
+    #[test]
+    fn stagger_preview_leaves_gaps_where_commit_leaves_gaps() {
+        let (mut app, ctx, rows) = selected();
+        let row = app.s.doc.timeline_mut(0).layer_mut(rows[1]).expect("layer");
+        row.keyframe_mut(0).expect("first").duration = 6;
+        row.keyframes.push(std::sync::Arc::new(anicraft_engine::doc::Keyframe::new(10, 1)));
+        app.invoke(COMMAND);
+        set(&ctx, &mut app, "Stagger interval slider", 4.0);
+        let out = frame(&ctx, &mut app, vec![]);
+        let geo = app.drop.timeline.as_ref().expect("geometry");
+        let spans: Vec<_> = out.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.fill == T.selection.gamma_multiply(0.25) => Some(r.rect),
+            _ => None,
+        }).collect();
+        let y = spans.first().expect("moved exposure").center().y;
+        let preview: Vec<_> = (9..19).filter(|&f| spans.iter().any(|r| r.contains(pos2(geo.x0 + geo.cell_w * (f as f32 + 0.5), y)))).collect();
+        action(&ctx, &mut app, "Commit", Action::Click, None);
+        let row = app.s.timeline().layer(rows[1]).expect("edited row");
+        let committed: Vec<_> = (9..19).filter(|&f| row.keyframe_at(f).is_some()).collect();
+        assert_eq!(committed, [9, 14]);
+        assert_eq!(preview, committed);
+    }
+
+    #[test]
     fn stagger_overlay_tracks_scroll_and_zoom_in_the_actual_timeline() {
         let (mut app, ctx, _) = selected();
         app.invoke(COMMAND);
@@ -1479,7 +1860,10 @@ mod tests {
         action(&ctx, &mut app, "Overwrite frames", Action::Click, None);
         set(&ctx, &mut app, "Stagger interval in frames", 27.0);
         assert_eq!(slider(&mut app).max_numeric_value(), Some(27.0));
+        app.status = None;
         action(&ctx, &mut app, "Overwrite frames", Action::Click, None);
+        let summary = app.stagger.as_ref().expect("draft").summary();
+        assert_eq!(app.status.as_ref().map(|s| &s.text), Some(&summary));
         assert_eq!(slider(&mut app).max_numeric_value(), Some(2.0));
         assert_eq!(slider(&mut app).numeric_value(), Some(2.0));
         action(&ctx, &mut app, "Overwrite frames", Action::Click, None);

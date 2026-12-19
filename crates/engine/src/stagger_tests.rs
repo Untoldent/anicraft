@@ -44,6 +44,84 @@ fn spans(s: &Session, id: LayerId) -> Vec<(u32, u32)> {
 }
 
 #[test]
+fn stagger_preview_matches_committed_exposures_across_cuts_gaps_and_padding() {
+    for interval in [-3_i32, 3] {
+        for overwrite in [false, true] {
+            for hold in [false, true] {
+                for padding in ["none", "empty", "held"] {
+                    for selection in [0..15, 2..10, 2..19, 13..16, 18..20] {
+                        check_projection(selection, interval, overwrite, hold, padding);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn check_projection(selection: std::ops::Range<u32>, interval: i32, overwrite: bool, hold: bool, padding: &str) {
+    use crate::cmds_stagger::{RowEdit, displaced_end};
+    let mut s = Session::default();
+    let anchor = layer(&mut s, "Long", LayerKind::Normal, vec![drawing(0, 41, 100, 0.0)]);
+    let mixed = layer(&mut s, "Mixed", LayerKind::Normal, vec![
+        drawing(0, 4, 101, 0.0), Keyframe::new(4, 3), drawing(7, 4, 102, 5.0), Keyframe::new(11, 2), drawing(16, 10, 103, 9.0),
+    ]);
+    let short = layer(&mut s, "Short", LayerKind::Normal, vec![drawing(0, 3, 104, 0.0)]);
+    let dense = layer(&mut s, "Dense", LayerKind::Normal, (0..36).map(|f| Keyframe::new(f, 1)).collect());
+    let ids = [anchor, mixed, short, dense];
+    let rows = ids.iter().enumerate().map(|(i, &id)| {
+        let rank = if interval < 0 { ids.len() - 1 - i } else { i };
+        let edit = RowEdit { selection: selection.clone(), delay: rank as u32 * interval.unsigned_abs(), hold, overwrite, stretch_tweens: false };
+        (s.timeline().layer(id).unwrap().clone(), edit)
+    }).collect::<Vec<_>>();
+    let target = rows.iter().map(|(l, edit)| displaced_end(l, selection.start, selection.end, edit.delay, overwrite)).max().unwrap();
+    let pad = (padding != "none").then_some((target, padding == "held"));
+    let mut projections = Vec::new();
+    for (original, edit) in rows {
+        for window in [0..6, 6..16, 16..23, 23..40, 40..55] {
+            let projected = edit.preview(&s, &original, window.clone(), pad).unwrap();
+            if original.id == dense && window.start == 0 {
+                assert!(projected.len() < original.keyframes.len(), "a narrow view must omit distant keys");
+            }
+            projections.push((original.id, window, projected));
+        }
+    }
+    s.execute("timeline.stagger_frames", &json!({
+        "layers": ids.map(|id| id.0), "frame": selection.start, "count": selection.end - selection.start,
+        "interval": interval, "hold_first": hold, "overwrite": overwrite, "padding": padding,
+    })).unwrap();
+    for (id, window, projected) in projections {
+        let committed = s.timeline().layer(id).unwrap();
+        let spans = |keys: &[Arc<Keyframe>]| keys.iter().filter(|k| k.start < window.end && k.end() > window.start)
+            .map(|k| (k.start, k.end(), k.elements.is_empty())).collect::<Vec<_>>();
+        assert_eq!(spans(&projected), spans(&committed.keyframes), "{id:?} {selection:?} {interval} {overwrite} {hold} {padding} {window:?}");
+    }
+}
+
+#[test]
+fn stagger_guided_cut_keeps_the_displayed_position_in_the_hold_and_moved_key() {
+    for overwrite in [false, true] {
+        let mut s = Session::default();
+        let mut path = Path::new();
+        path.move_to(anicraft_geom::Vec2::ZERO).line_to(anicraft_geom::Vec2::new(80.0, 0.0)).line_to(anicraft_geom::Vec2::new(80.0, 80.0));
+        let mut line = drawing(0, 20, 101, 0.0);
+        Arc::make_mut(&mut line.elements[0]).kind = ElementKind::Shape(Shape::filled(path, Paint::Solid(Rgba::BLACK)).with_stroke(Rgba::BLACK, 1.0));
+        let guide = layer(&mut s, "Guide", LayerKind::Guide, vec![line]);
+        let mut first = drawing(0, 10, 102, 0.0);
+        first.tween = Some(Tween { easing: Easing::Linear, ..Default::default() });
+        let mut last = drawing(10, 1, 102, 80.0);
+        Arc::make_mut(&mut last.elements[0]).transform = Affine::translate(80.0, 80.0);
+        let moving = layer(&mut s, "Moving", LayerKind::Normal, vec![first, last]);
+        s.doc.timeline_mut(0).layer_mut(moving).unwrap().parent = Some(guide);
+        stagger(&mut s, &[guide, moving], 5, 6, 2, true, overwrite).unwrap();
+        let row = s.timeline().layer(moving).unwrap();
+        for frame in [5, 7] {
+            let pos = row.keyframe_at(frame).unwrap().elements[0].transform.translation();
+            assert!((pos.x - 80.0).abs() < 0.001 && pos.y.abs() < 0.001, "{pos:?}");
+        }
+    }
+}
+
+#[test]
 fn stagger_canonical_overwrite_and_ripple_for_both_directions_and_holds() {
     for interval in [-1, 1] {
         for overwrite in [false, true] {
@@ -165,6 +243,71 @@ fn stagger_creates_native_starts_inside_tweens() {
         assert_eq!(inserted.elements[0].id, moved.elements[0].id);
         let x = |frame| evaluate_layer_elements(l, frame).unwrap().1[0].transform.translation().x;
         assert!(x(7) > x(5));
+    }
+}
+
+#[test]
+fn stagger_stretches_only_the_tween_in_a_mixed_ripple_and_undo_restores_both_rows() {
+    for interval in [-7, 7] {
+        for kind in [Some(TweenKind::Classic), Some(TweenKind::Shape), None] {
+            let mut s = Session::default();
+            let anchor = s.layer;
+            let mut first = drawing(0, 8, 100, 0.0);
+            if let Some(kind) = kind {
+                first.tween = Some(Tween::new(Easing::QuadInOut, kind));
+            } else {
+                let mut motion = MotionTween::new(ElementId(100));
+                motion.set_key(Property::X, 3, 30.0, 0.0);
+                motion.set_key(Property::X, 7, 70.0, 0.0);
+                first.motion = Some(motion);
+            }
+            let tween = layer(&mut s, "Tween", LayerKind::Normal, vec![first, drawing(8, 2, 100, 80.0), drawing(14, 2, 100, 20.0)]);
+            let still = layer(&mut s, "Still", LayerKind::Normal, vec![drawing(3, 4, 101, 5.0)]);
+            if interval < 0 {
+                s.doc.timeline_mut(0).layers.reverse();
+            }
+            let original = s.doc.clone();
+            let history = s.history_len();
+            let edit = crate::cmds_stagger::RowEdit { selection: 3..6, delay: 7, hold: true, overwrite: false, stretch_tweens: true };
+            let preview = edit.preview(&s, s.timeline().layer(tween).unwrap(), 0..25, None).unwrap();
+            s.execute("timeline.stagger_frames", &json!({
+                "layers": [anchor.0, tween.0, still.0], "frame": 3, "count": 3, "interval": interval,
+                "hold_first": true, "stretch_tweens": true
+            })).unwrap();
+            let row = s.timeline().layer(tween).unwrap();
+            assert_eq!(preview, row.keyframes);
+            assert_eq!(spans(&s, tween), [(0, 15), (15, 2), (21, 2)]);
+            assert_eq!(row.keyframes[0].tween, original.timeline(0).layer(tween).unwrap().keyframes[0].tween);
+            if kind.is_none() {
+                let motion = row.keyframes[0].motion.as_ref().unwrap();
+                assert_eq!(motion.key_frames(), [0, 6, 14], "motion keys follow the resized span");
+            }
+            let held = s.timeline().layer(still).unwrap().keyframe_at(3).unwrap();
+            assert_eq!(held.duration, 14);
+            assert!(!held.elements.is_empty());
+            assert_eq!(s.history_len(), history + 1);
+            s.undo().unwrap();
+            assert_eq!(s.doc, original);
+        }
+    }
+}
+
+#[test]
+fn stagger_stretch_ignores_authored_boundaries_and_overwrite() {
+    for (frame, overwrite) in [(0, false), (8, false), (3, true)] {
+        let mut s = Session::default();
+        let anchor = s.layer;
+        let mut first = drawing(0, 8, 100, 0.0);
+        first.tween = Some(Tween::new(Easing::Linear, TweenKind::Classic));
+        let tween = layer(&mut s, "Tween", LayerKind::Normal, vec![first, drawing(8, 3, 100, 80.0)]);
+        stagger(&mut s, &[anchor, tween], frame, 2, 2, false, overwrite).unwrap();
+        let ordinary = s.doc.clone();
+        s.undo().unwrap();
+        s.execute("timeline.stagger_frames", &json!({
+            "layers": [anchor.0, tween.0], "frame": frame, "count": 2, "interval": 2,
+            "overwrite": overwrite, "stretch_tweens": true
+        })).unwrap();
+        assert_eq!(s.doc, ordinary);
     }
 }
 

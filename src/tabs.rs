@@ -69,6 +69,7 @@ doc_view! { app;
     tl_collapsed: HashSet<LayerId> = HashSet::new(),
     timeline_focus: bool = false,
     frame_sel: Option<crate::timeline::FrameSel> = None,
+    restored_stagger: Option<anicraft_engine::StateId> = None,
     library_sel: Option<LibraryItem> = None,
     library: crate::library::LibraryView = Default::default(),
     explorer: crate::movie_explorer::ExplorerView = Default::default(),
@@ -381,7 +382,6 @@ pub fn activate(app: &mut App, to: usize) -> bool {
         app.recovery.doc.write_now(&app.s);
     }
     p.view.swap(app);
-    app.restored_stagger = None;
     std::mem::swap(&mut app.s, &mut p.s);
     std::mem::swap(&mut app.recovery.doc, &mut p.saver);
     app.s.take_shared(&mut p.s);

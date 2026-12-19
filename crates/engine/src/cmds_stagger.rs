@@ -36,6 +36,7 @@ pub(super) fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let end = checked_end(start, count_param(p)?)?;
     let hold = opt_bool(p, "hold_first")?.unwrap_or(false);
     let overwrite = opt_bool(p, "overwrite")?.unwrap_or(false);
+    let stretch_tweens = opt_bool(p, "stretch_tweens")?.unwrap_or(false);
     let padding = match opt_str(p, "padding")?.unwrap_or("none") {
         "none" => None,
         "empty" => Some(false),
@@ -62,16 +63,7 @@ pub(super) fn run(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let mut layer = (**original).clone();
         if needs_displacement {
-            let delay = delay(rank)?;
-            let effective_end = row_bound(original, end, overwrite);
-            let destination_end = checked_end(effective_end, delay)?;
-            if overwrite {
-                replace(&mut layer, start, end, start + delay, destination_end, hold, |id| {
-                    s.doc.symbol(id).is_some_and(|symbol| symbol.kind == SymbolKind::Graphic)
-                })?;
-            } else {
-                insert(&mut layer, start, delay, hold)?;
-            }
+            RowEdit { selection: start..end, delay: delay(rank)?, hold, overwrite, stretch_tweens }.apply(s, original, &mut layer)?;
         }
         displaced.push((original, layer));
     }
@@ -100,18 +92,107 @@ pub(super) fn run(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"changed": changed}))
 }
 
+/// A single row's displacement, shared by Commit and the virtualised Timeline.
+pub struct RowEdit {
+    pub selection: std::ops::Range<u32>,
+    pub delay: u32,
+    pub hold: bool,
+    pub overwrite: bool,
+    pub stretch_tweens: bool,
+}
+
+/// Classic and shape tweens need an adjacent destination. A motion tween
+/// carries its own keys. An authored start is never an interior insertion.
+pub fn stretchable_tween(layer: &Layer, frame: u32) -> Option<usize> {
+    let i = layer.keyframe_index_at(frame)?;
+    let key = layer.keyframes.get(i)?;
+    let connected = key.tween.is_some() && layer.keyframes.get(i + 1).is_some_and(|next| next.start == key.end());
+    (key.start < frame && (key.motion.is_some() || connected)).then_some(i)
+}
+
+impl RowEdit {
+    fn apply(&self, s: &Session, original: &Layer, layer: &mut Layer) -> Result<()> {
+        let (start, end) = (self.selection.start, self.selection.end);
+        let (delay, hold, overwrite) = (self.delay, self.hold, self.overwrite);
+        let effective_end = row_bound(original, end, overwrite);
+        let destination_end = checked_end(effective_end, delay)?;
+        if self.stretch_tweens && !overwrite
+            && let Some(i) = stretchable_tween(layer, start)
+            && let Some(key) = layer.keyframes.get(i)
+        {
+            let frames = checked_end(key.duration, delay)?;
+            crate::cmds_retime::resize_span_at(layer, i, frames, true)?;
+            return Ok(());
+        }
+        // Sample before splitting. The ordinary split has no Timeline to resolve a guide,
+        // and both the held lead-in and the moved key must start at the displayed position.
+        if original.keyframe_at(start).is_some_and(|k| k.start < start && k.tween.is_some())
+            && let Some(guide) = original.parent.and_then(|id| s.timeline().layer(id)).filter(|g| g.kind == anicraft_doc::LayerKind::Guide)
+            && let Some(walk) = anicraft_doc::guide_walk(guide, start)
+            && let Some((_, elements)) = anicraft_doc::evaluate_guided(original, start, Some(&walk))
+        {
+            boundary(layer, start)?;
+            if let Some(key) = layer.keyframe_starting_at(start).and_then(|i| layer.keyframe_mut(i)) {
+                key.elements = elements.into_owned();
+            }
+        }
+        if overwrite {
+            replace(layer, start, end, start + delay, destination_end, hold, |id| {
+                s.doc.symbol(id).is_some_and(|symbol| symbol.kind == SymbolKind::Graphic)
+            })?;
+        } else {
+            insert(layer, start, delay, hold)?;
+        }
+        Ok(())
+    }
+
+    /// Project only the keys needed to draw this window. Keep both sides of each cut
+    /// for tween sampling, overwrite inheritance and adjacency, and the tail for padding.
+    /// The returned keys are for painting, never for installing in a document.
+    pub fn preview(
+        &self,
+        s: &Session,
+        original: &Layer,
+        visible: std::ops::Range<u32>,
+        padding: Option<(u32, bool)>,
+    ) -> Result<Vec<Arc<Keyframe>>> {
+        let keys = &original.keyframes;
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut layer = Layer::new(original.id, "");
+        layer.kind = original.kind;
+        layer.parent = original.parent;
+        layer.armature.clone_from(&original.armature);
+        layer.keyframes.clear();
+        let mut include = |from: u32, to: u32| {
+            let first = keys.partition_point(|k| k.end() <= from).saturating_sub(1);
+            let end = (keys.partition_point(|k| k.start <= to) + 1).min(keys.len());
+            if let Some(slice) = keys.get(first..end) {
+                layer.keyframes.extend_from_slice(slice);
+            }
+        };
+        include(visible.start, visible.end);
+        include(visible.start.saturating_sub(self.delay), visible.end.saturating_sub(self.delay));
+        for at in [self.selection.start, self.selection.end, self.selection.end.saturating_add(self.delay), original.end_frame()] {
+            include(at, at);
+        }
+        layer.keyframes.sort_unstable_by_key(|k| k.start);
+        layer.keyframes.dedup_by_key(|k| k.start);
+        if self.delay != 0 && original.end_frame() > self.selection.start {
+            self.apply(s, original, &mut layer)?;
+        }
+        let begin = layer.end_frame();
+        if let Some((target, held)) = padding && begin < target {
+            pad(&mut layer, begin, target, held);
+        }
+        Ok(layer.keyframes)
+    }
+}
+
 /// The last frame boundary that must accommodate this row's delay.
 pub fn row_bound(layer: &Layer, selection_end: u32, overwrite: bool) -> u32 {
     if overwrite { selection_end } else { layer.end_frame() }
-}
-
-/// Bounding span of real selected material, excluding uncovered leading and trailing cells.
-pub fn selected_material(layer: &Layer, start: u32, end: u32) -> Option<(u32, u32)> {
-    let first = layer.keyframes.get(layer.keyframes.partition_point(|key| key.end() <= start))?;
-    let last = layer.keyframes.get(layer.keyframes.partition_point(|key| key.start < end).checked_sub(1)?)?;
-    let from = start.max(first.start);
-    let to = end.min(last.end());
-    (from < to).then_some((from, to))
 }
 
 /// Project the row's final exposure for the Timeline, without editing or splitting it.
