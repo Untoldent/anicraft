@@ -726,7 +726,7 @@ fn marquee_layer(s: &mut Session, r: &Rect, mut picked: Vec<ElementId>, partial:
                 let mut inside = rm.inside;
                 inside.extend(rm.picked.iter().filter(|id| !inside.contains(id)).copied().collect::<Vec<_>>());
                 picked.extend(inside.iter().copied());
-                merge::replace(s, &idx, rm.out, false)?;
+                merge::replace(s, &idx, &parts, &rm.from, rm.out, false)?;
                 inside_all = inside;
             }
             // Only their bounds reached in: nothing of them is under the marquee.
@@ -1034,7 +1034,7 @@ fn lasso_layer(s: &mut Session, cutter: &Path, mut picked: Vec<ElementId>, parti
                 let mut inside = rm.inside;
                 inside.extend(rm.picked.iter().filter(|id| !inside.contains(id)).copied().collect::<Vec<_>>());
                 picked.extend(inside.iter().copied());
-                merge::replace(s, &idx, rm.out, false)?;
+                merge::replace(s, &idx, &parts, &rm.from, rm.out, false)?;
                 inside_all = inside;
             }
             // Only their bounds reached the loop's box: nothing of them lies inside the loop.
@@ -1120,7 +1120,7 @@ pub(crate) fn remerge_in_place_mapped(s: &mut Session, ids: &[ElementId]) -> Res
     let Some(rm) = merge::remerge_with(s, &parts, None) else { return Ok(RemergeMap::default()) };
     let gone: Vec<ElementId> = touching.iter().filter_map(|&i| existing.get(i)).map(|e| e.id).collect();
     let from: Vec<(ElementId, ElementId)> = rm.from.iter().filter_map(|&(piece, part)| touching.get(part).and_then(|&i| existing.get(i)).map(|e| (piece, e.id))).collect();
-    merge::replace(s, &touching, rm.out, false)?;
+    merge::replace(s, &touching, &parts, &rm.from, rm.out, false)?;
     s.selection.retain(|l, id| l != here || !gone.contains(&id));
     s.selection.extend_on(here, rm.picked);
     Ok(RemergeMap { gone, from })

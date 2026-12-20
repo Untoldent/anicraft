@@ -8,6 +8,7 @@ use anicraft_doc::{ColorEffect, Document, Element, ElementId, ElementKind, Paint
 use anicraft_geom::planar::{self, Item, SNAP};
 use anicraft_geom::{Affine, Path, PathCmd, Rect, Vec2};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -129,7 +130,7 @@ pub(crate) fn merge_in_order_with_status(s: &mut Session, new: Vec<Element>, ord
         Order::Behind => new.iter().map(|e| Part::Shape(e, true)).chain(old.iter().map(|e| Part::Shape(e, false))).collect(),
         Order::UnderLines => old.iter().filter(|e| !is_line(e)).map(|e| Part::Shape(e, false)).chain(new.iter().map(|e| Part::Shape(e, true))).chain(old.iter().filter(|e| is_line(e)).map(|e| Part::Shape(e, false))).collect(),
     };
-    let Some((out, picked)) = remerge(s, &all) else {
+    let Some(rm) = remerge_with(s, &all, None) else {
         // Too much to merge at once: keep the new shapes whole, as objects.
         kept.extend(new.iter().map(|e| e.id));
         let objects = new
@@ -144,9 +145,9 @@ pub(crate) fn merge_in_order_with_status(s: &mut Session, new: Vec<Element>, ord
         add_whole(s.editable_keyframe()?, objects, order);
         return Ok((kept, false));
     };
-    replace(s, &touching, out, order == Order::Behind)?;
-    let merged = kept.is_empty() && !picked.is_empty();
-    kept.extend(picked);
+    replace(s, &touching, &all, &rm.from, rm.out, order == Order::Behind)?;
+    let merged = kept.is_empty() && !rm.picked.is_empty();
+    kept.extend(rm.picked);
     Ok((kept, merged))
 }
 
@@ -162,13 +163,6 @@ pub(crate) enum Part<'a> {
 /// The fill style the eraser paints: regions of it are dropped.
 const ERASED: u32 = u32::MAX;
 
-/// Merges `parts` into raw shapes (one element per fill region and per stroke run, fills first)
-/// and returns them with the ids of the pieces whose topmost source part was marked. `None` when
-/// there is too much to merge at once.
-pub(crate) fn remerge(s: &mut Session, parts: &[Part]) -> Option<(Vec<Arc<Element>>, Vec<ElementId>)> {
-    remerge_with(s, parts, None).map(|r| (r.out, r.picked))
-}
-
 /// What [`remerge_with`] makes.
 pub(crate) struct Remerged {
     pub out: Vec<Arc<Element>>,
@@ -180,7 +174,8 @@ pub(crate) struct Remerged {
     pub from: Vec<(ElementId, usize)>,
 }
 
-/// [`remerge`], cutting along `cutter` too when there is one ([`planar::merge_cut`]).
+/// Merges the parts into raw fills followed by stroke runs, optionally cutting along
+/// a marquee or lasso ([`planar::merge_cut`]). A refused merge returns `None`.
 pub(crate) fn remerge_with(s: &mut Session, parts: &[Part], cutter: Option<&Path>) -> Option<Remerged> {
     remerge_doc(&mut s.doc, parts, cutter)
 }
@@ -271,22 +266,65 @@ fn remerge_doc(doc: &mut Document, parts: &[Part], cutter: Option<&Path>) -> Opt
     Some(Remerged { out, picked, inside, from })
 }
 
-/// Replaces the keyframe's elements at `taken` (ascending indices) with `out`, placed where the
-/// lowest of them was (raw shapes sit under objects); taking nothing, on top, or at the bottom
-/// when `behind`.
-pub(crate) fn replace(s: &mut Session, taken: &[usize], out: Vec<Arc<Element>>, behind: bool) -> Result<()> {
+/// Replace the participating elements (ascending indices). Leave unrelated artwork
+/// between the same sources, even when a source has split into several pieces (#961).
+pub(crate) fn replace(
+    s: &mut Session,
+    taken: &[usize],
+    parts: &[Part],
+    from: &[(ElementId, usize)],
+    out: Vec<Arc<Element>>,
+    behind: bool,
+) -> Result<()> {
     let kf = s.editable_keyframe()?;
     if kf.elements.len().saturating_sub(taken.len()) + out.len() > 100_000 {
         return Err(crate::EngineError::State("too many elements on this keyframe".into()));
     }
-    let at = taken.first().copied().unwrap_or(if behind { 0 } else { kf.elements.len() });
-    for &i in taken.iter().rev() {
-        if i < kf.elements.len() {
-            kf.elements.remove(i);
+    let (Some(&first), Some(&last)) = (taken.first(), taken.last()) else {
+        let at = if behind { 0 } else { kf.elements.len() };
+        kf.elements.splice(at..at, out);
+        return Ok(());
+    };
+    if last - first + 1 == taken.len() {
+        kf.elements.splice(first..=last, out);
+        return Ok(());
+    }
+
+    // Each contiguous run keeps the planar output order (fills under lines).
+    // Paint modes and erasers can reorder the input parts, so resolve them by id.
+    let mut source_run = HashMap::new();
+    let mut runs = Vec::new();
+    for indices in taken.chunk_by(|a, b| *a + 1 == *b) {
+        for &i in indices {
+            source_run.insert(kf.elements[i].id, runs.len());
+        }
+        runs.push((indices, Vec::new()));
+    }
+    let mut piece_run = HashMap::new();
+    for &(piece, part) in from {
+        if let Some(Part::Shape(e, _)) = parts.get(part)
+            && let Some(&run) = source_run.get(&e.id)
+        {
+            piece_run.insert(piece, run);
         }
     }
-    let at = at.min(kf.elements.len());
-    kf.elements.splice(at..at, out);
+    for piece in out {
+        // New paint has no previous slot. Keep fills under surviving lines and
+        // new lines above the fills they cross, within the participating range.
+        let run = piece_run
+            .get(&piece.id)
+            .copied()
+            .unwrap_or_else(|| if !behind && mergeable(&piece).is_some_and(|sh| sh.stroke.is_some()) { runs.len() - 1 } else { 0 });
+        runs[run].1.push(piece);
+    }
+    let mut replacement = Vec::new();
+    let mut next = first;
+    for (indices, pieces) in runs {
+        replacement.extend_from_slice(&kf.elements[next..indices[0]]);
+        replacement.extend(pieces);
+        next = indices[indices.len() - 1] + 1;
+    }
+    kf.elements.splice(first..=last, replacement);
     Ok(())
 }
 

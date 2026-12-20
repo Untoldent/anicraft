@@ -410,3 +410,95 @@ fn merged_fills_leave_no_line_of_the_stage_between_them() {
     }
     assert!(worst < 0.01, "the stage shows through: {worst}");
 }
+
+// #961: the last brush stroke touches the left fill and a line crossing both
+// fills. The untouched right fill sits between those two in the keyframe.
+fn partial_merge_drawing() -> Session {
+    let mut s = blank();
+    s.doc.stage.width = 80;
+    s.doc.stage.height = 40;
+    for (x, fill) in [(0, "#0000ff"), (40, "#00ff00")] {
+        run(&mut s, "draw.rect", json!({"x": x, "y": 0, "w": 40, "h": 40, "fill": fill, "stroke": null}));
+    }
+    for (points, color) in [([[8, 8], [24, 8]], "#000000"), ([[8, 20], [72, 20]], "#ff00ff")] {
+        run(&mut s, "draw.brush", json!({"points": points, "color": color, "size": 4, "as_stroke": true}));
+    }
+    s
+}
+
+fn cross_left(s: &mut Session) {
+    run(s, "draw.brush", json!({"points": [[16, 14], [16, 26]], "color": "#000000", "size": 4, "as_stroke": true}));
+}
+
+fn magenta_length(s: &Session) -> f32 {
+    s.visible_elements()
+        .iter()
+        .filter_map(|e| {
+            let ElementKind::Shape(sh) = &e.kind else { return None };
+            if !sh.merge || sh.stroke.as_ref()?.color != Rgba::hex(0xff00ff) {
+                return None;
+            }
+            anicraft_geom::walk::CurveWalk::new(&sh.path.transformed(&e.transform)).map(|walk| walk.length())
+        })
+        .sum()
+}
+
+#[test]
+fn partial_merge_keeps_a_stroke_visible_over_an_untouched_fill() {
+    let mut s = partial_merge_drawing();
+    let pixel = |s: &Session| anicraft_render::render_frame(&s.doc, 0, 1.0).unwrap().pixel(60, 20).unwrap();
+    let before = pixel(&s);
+    assert!(before[0] > before[1] && before[2] > before[1]);
+    cross_left(&mut s);
+    assert_eq!(pixel(&s), before);
+}
+
+#[test]
+fn partial_merge_keeps_the_whole_stroke_through_a_later_merge() {
+    let mut s = partial_merge_drawing();
+    let before = magenta_length(&s);
+    assert!(before > 0.0);
+    cross_left(&mut s);
+    assert!((magenta_length(&s) - before).abs() < 0.01);
+    run(&mut s, "edit.select_all", json!({}));
+    run(&mut s, "raw.merge", json!({}));
+    let after = magenta_length(&s);
+    assert!((after - before).abs() < 0.01, "centreline went from {before} to {after}");
+}
+
+#[test]
+fn partial_merge_respects_the_paint_mode_at_the_crossing() {
+    for mode in ["normal", "fills", "behind"] {
+        let mut s = partial_merge_drawing();
+        let length = magenta_length(&s);
+        let before = anicraft_render::render_frame(&s.doc, 0, 1.0).unwrap();
+        run(&mut s, "draw.brush", json!({"points": [[16, 14], [16, 26]], "color": "#ffff00", "size": 8, "mode": mode}));
+        let after = anicraft_render::render_frame(&s.doc, 0, 1.0).unwrap();
+        assert_eq!(before.pixel(60, 20), after.pixel(60, 20), "{mode} changed the far end");
+        assert_eq!(before.pixel(16, 20) == after.pixel(16, 20), mode != "normal", "{mode} at the line");
+        assert_eq!(before.pixel(16, 15) == after.pixel(16, 15), mode == "behind", "{mode} on the fill");
+        assert_eq!(magenta_length(&s) < length - 0.01, mode == "normal", "{mode} cutting the line");
+    }
+}
+
+#[test]
+fn partial_merge_keeps_strokes_on_both_sides_of_an_object() {
+    let mut s = blank();
+    s.doc.stage.width = 80;
+    s.doc.stage.height = 40;
+    // Two separate raw lines, with a drawing object between them in the stack.
+    let line = |s: &mut Session, y| {
+        run(s, "draw.line", json!({"x0": 8, "y0": y, "x1": 72, "y1": y, "stroke": "#ff00ff", "stroke_width": 4}));
+    };
+    line(&mut s, 10);
+    run(&mut s, "draw.rect", json!({"x": 50, "y": 0, "w": 30, "h": 40, "fill": "#00ff00", "stroke": null, "object": true}));
+    line(&mut s, 30);
+    let before = anicraft_render::render_frame(&s.doc, 0, 1.0).unwrap();
+    assert_ne!(before.pixel(60, 10), before.pixel(60, 30));
+    run(&mut s, "draw.erase", json!({"points": [[16, 4], [16, 36]], "size": 4, "mode": "lines"}));
+    let after = anicraft_render::render_frame(&s.doc, 0, 1.0).unwrap();
+    for y in [10, 30] {
+        assert_ne!(before.pixel(16, y), after.pixel(16, y));
+        assert_eq!(before.pixel(60, y), after.pixel(60, y));
+    }
+}
