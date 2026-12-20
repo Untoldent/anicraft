@@ -557,6 +557,25 @@ impl State {
         !self.reset_pending
     }
 
+    pub(crate) fn wheel_gizmo(&mut self, s: &mut Session, target: CountTarget, steps: i32) {
+        if steps == 0 { return; }
+        let Some(settings) = &self.settings else { return };
+        let (count, limit) = match target {
+            CountTarget::Instances => (settings.count, MAX_ARRAY_INSTANCES),
+            CountTarget::Grid(axis) => (settings.grid.geometry.counts[axis], settings.grid.count_limit(axis)),
+        };
+        let next = stepped_count(count, steps, limit);
+        if next == count { return; }
+        let before = self.before_edit(None);
+        let Some(settings) = &mut self.settings else { return };
+        match target {
+            CountTarget::Instances => settings.count = next,
+            CountTarget::Grid(axis) => settings.grid.set_count(axis, next),
+        }
+        self.record_edit(before, None);
+        self.refresh(s);
+    }
+
     pub(crate) fn set_gizmo_geometry(&mut self, s: &mut Session, geometry: Geometry, gesture: Option<EditGesture>) {
         if self.gizmo_geometry().is_none_or(|old| old == geometry) { return; }
         let before = self.before_edit(gesture);
@@ -1231,6 +1250,7 @@ pub(crate) fn escape(app: &mut App, ctx: &egui::Context) {
 
 /// Called wherever the Array dock tab is drawn.
 pub fn panel(app: &mut App, ui: &mut Ui) {
+    consume_count_wheel_tail(ui);
     app.array_panel.check_draft(&app.s);
     let eligible = app.s.array_preview_active() || source_element(&app.s).is_some();
     let busy = app.playing
@@ -1390,15 +1410,117 @@ fn settings_ui(ui: &mut Ui, state: &mut State, mode: Mode, scale_lock: &mut bool
     changed
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum CountTarget {
+    Instances,
+    Grid(usize),
+}
+
+fn stepped_count(count: u32, steps: i32, limit: u32) -> u32 {
+    count.saturating_add_signed(steps).clamp(1, limit)
+}
+
+fn count_wheel_tail(ui: &Ui) -> Id {
+    Id::unique(("array_count_wheel", ui.ctx().viewport_id()))
+}
+
+// egui can keep scrolling after the pointer moves to the Stage. Give each
+// new wheel event its own hit test, even while that tail is still active.
+pub(crate) fn consume_count_wheel_tail(ui: &Ui) -> bool {
+    let id = count_wheel_tail(ui);
+    if !ui.data(|d| d.get_temp::<bool>(id).unwrap_or_default()) { return false; }
+    let ongoing = ui.input_mut(|input| {
+        if input.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. })) {
+            return false;
+        }
+        input.smooth_scroll_delta = egui::Vec2::ZERO;
+        input.is_scrolling()
+    });
+    if !ongoing { ui.data_mut(|d| d.remove::<bool>(id)); }
+    ongoing && !ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Zoom(_))))
+}
+
+fn count_wheel(ui: &Ui, response: &egui::Response, count: &mut u32, limit: u32) -> bool {
+    ui.ctx().accesskit_node_builder(response.id, |n| n.set_live(egui::accesskit::Live::Polite));
+    let id = response.id.with("wheel_fraction");
+    let Some(steps) = wheel_steps(ui, id, response.hovered().then_some(response.id)) else { return false };
+    let before = *count;
+    *count = stepped_count(before, steps, limit);
+    *count != before
+}
+
+// Avoid projecting a second overlay on ordinary frames. A partial step
+// needs another hit test when the pointer moves away or changes axes.
+pub(crate) fn needs_wheel_hit(ui: &Ui, id: Id) -> bool {
+    ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. })))
+        || ui.data(|d| d.get_temp::<(Id, f32)>(id).is_some())
+}
+
+// Some(0) still owns the wheel, including partial steps and momentum.
+pub(crate) fn wheel_steps(ui: &Ui, id: Id, target: Option<Id>) -> Option<i32> {
+    const POINTS_PER_STEP: f32 = 40.0;
+    const MAX_POINTS_PER_PASS: f32 = 8.0 * POINTS_PER_STEP;
+    let target = target.filter(|_| !egui::Popup::is_any_open(ui.ctx()) && focused_text(ui.ctx()).is_none()
+        && !ui.input(|i| i.pointer.any_down()));
+    let remainder = match ui.data(|d| d.get_temp::<(Id, f32)>(id)) {
+        Some((owner, points)) if Some(owner) == target => points,
+        Some(_) => {
+            ui.data_mut(|d| d.remove::<(Id, f32)>(id));
+            0.0
+        }
+        None => 0.0,
+    };
+    let target = target?;
+
+    // Count raw motion once. Smooth deltas include interpolated passes and
+    // momentum, neither of which is another deliberate step.
+    let mut points = 0.0;
+    let mut lines = 0.0;
+    let mut handled = false;
+    ui.input_mut(|input| {
+        input.events.retain(|event| {
+            let egui::Event::MouseWheel { unit, delta, phase, source, .. } = event else { return true };
+            if !delta.y.is_finite() || delta.y == 0.0 { return true; }
+            handled = true;
+            if *phase == egui::TouchPhase::Move && *source != egui::MouseWheelSource::Momentum {
+                match unit {
+                    egui::MouseWheelUnit::Point => points += delta.y,
+                    egui::MouseWheelUnit::Line => lines += delta.y,
+                    egui::MouseWheelUnit::Page => lines += delta.y.signum(),
+                }
+            }
+            false
+        });
+        if handled {
+            input.smooth_scroll_delta = egui::Vec2::ZERO;
+        }
+    });
+    if !handled { return None; }
+    let tail = count_wheel_tail(ui);
+    // Retain partial motion in points so single-point events add up exactly.
+    let total = remainder + lines * POINTS_PER_STEP + points.clamp(-MAX_POINTS_PER_PASS, MAX_POINTS_PER_PASS);
+    let remaining = total % POINTS_PER_STEP;
+    ui.data_mut(|d| {
+        d.insert_temp(tail, true);
+        if remaining == 0.0 {
+            d.remove::<(Id, f32)>(id);
+        } else {
+            d.insert_temp(id, (target, remaining));
+        }
+    });
+    Some((total / POINTS_PER_STEP) as i32)
+}
+
 fn distribution_fields(ui: &mut Ui, settings: &mut Settings, mode: Mode) -> bool {
     let mut changed = false;
     section(ui, "array_distribution", Section::Rule, tr!("Distribution"), None, |ui| {
         if mode != Mode::Grid {
             ui.horizontal_wrapped(|ui| {
                 ui.label(text(Type::Label, tr!("Instances")));
-                changed |= with_type(ui, Type::Data, |ui| {
+                let response = with_type(ui, Type::Data, |ui| {
                     ui.add(egui::DragValue::new(&mut settings.count).range(1..=MAX_ARRAY_INSTANCES))
-                }).named(tr!("Instances")).changed();
+                }).named(tr!("Instances"));
+                changed |= count_wheel(ui, &response, &mut settings.count, MAX_ARRAY_INSTANCES) || response.changed();
             });
         }
         match mode {
@@ -1423,10 +1545,11 @@ fn grid_fields(ui: &mut Ui, grid: &mut GridSettings) -> bool {
         form_row(ui, FORM_LABEL_DOCK, label, |ui| {
             ui.horizontal(|ui| {
                 let mut count = grid.geometry.counts[axis];
-                if with_type(ui, Type::Data, |ui| {
-                    ui.add(egui::DragValue::new(&mut count).range(1..=grid.count_limit(axis))
-                        .clamp_existing_to_range(false))
-                }).named(label).changed() {
+                let limit = grid.count_limit(axis);
+                let response = with_type(ui, Type::Data, |ui| {
+                    ui.add(egui::DragValue::new(&mut count).range(1..=limit).clamp_existing_to_range(false))
+                }).named(label);
+                if count_wheel(ui, &response, &mut count, limit) || response.changed() {
                     grid.set_count(axis, count);
                 }
                 if axis == 0 && grid_lock(ui, tr!("Lock row and column counts"), &mut grid.counts_locked)
@@ -3028,6 +3151,160 @@ mod tests {
         let modifiers = Modifiers::COMMAND | extra;
         frame(ctx, app, vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]);
         frame(ctx, app, vec![Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers }]);
+    }
+
+    fn wheel_at(ctx: &egui::Context, app: &mut App, label: &str, unit: egui::MouseWheelUnit, y: f32) {
+        let bounds = |app: &mut App| nodes(ctx, app).into_iter()
+            .find(|(_, n)| n.label() == Some(label) && n.numeric_value().is_some()).unwrap().1.bounds().unwrap();
+        let r = bounds(app);
+        let view = (app.view.zoom, app.view.pan);
+        let pos = pos2(((r.x0 + r.x1) / 2.0) as f32, ((r.y0 + r.y1) / 2.0) as f32);
+        frame(ctx, app, vec![Event::PointerMoved(pos), Event::MouseWheel {
+            unit, delta: vec2(0.0, y), modifiers: Modifiers::NONE,
+            phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel,
+        }]);
+        assert_eq!(bounds(app).y0, r.y0, "wheel scrolled the dock");
+        assert_eq!((app.view.zoom, app.view.pan), view, "wheel moved the Stage");
+    }
+
+    #[test]
+    fn count_wheel_accumulates_once_and_updates_preview_and_history() {
+        use egui::MouseWheelUnit::{Line, Point};
+        for mode in [Mode::Linear, Mode::Radial] {
+            let (mut app, ctx) = linear_app();
+            app.array_panel.select_mode(&mut app.s, Some(mode));
+            let stops = nodes(&ctx, &mut app).into_iter().find(|(_, n)| n.label() == Some("Property stops")).unwrap().1;
+            click(&ctx, &mut app, &stops);
+            let start = app.s.selection.len();
+            for _ in 0..3 {
+                wheel_at(&ctx, &mut app, "Instances", Point, 10.0);
+                assert_eq!(app.s.selection.len(), start);
+            }
+            wheel_at(&ctx, &mut app, "Instances", Point, 10.0);
+            assert_eq!(app.s.selection.len(), start + 1);
+            wheel_at(&ctx, &mut app, "Instances", Line, -1.0);
+            assert_eq!(app.s.selection.len(), start);
+            history_key(&ctx, &mut app, Key::Z, Modifiers::NONE);
+            assert_eq!(app.s.selection.len(), start + 1);
+        }
+    }
+
+    #[test]
+    fn stage_count_wheel_follows_linear_radial_and_spiral_guides() {
+        for (mode, spiral) in [(Mode::Linear, false), (Mode::Radial, false), (Mode::Radial, true)] {
+            let (mut app, ctx) = linear_app();
+            app.array_panel.select_mode(&mut app.s, Some(mode));
+            let point = if mode == Mode::Linear {
+                let ends = app.array_panel.gizmo_endpoints().unwrap();
+                [(ends.start[0] + ends.end[0]) * 0.5, ends.start[1]]
+            } else {
+                let mut radial = app.array_panel.settings.as_ref().unwrap().radial;
+                radial.centre = [300.0, 220.0];
+                radial.closed_loop = !spiral;
+                if spiral {
+                    radial.sweep = 720.0;
+                    radial.spiral_offset = 20.0;
+                }
+                app.array_panel.set_gizmo_geometry(&mut app.s, Geometry::Radial(radial), None);
+                let p = radial.point(0.25);
+                [p.x, p.y]
+            };
+            nodes(&ctx, &mut app);
+            let start = app.s.selection.len();
+            let view = (app.view.zoom, app.view.pan);
+            let pos = screen(&app, point);
+            for _ in 0..2 {
+                stage_wheel(&ctx, &mut app, pos, 0.5);
+            }
+            assert_eq!(app.s.selection.len(), start + 1);
+            assert_eq!((app.view.zoom, app.view.pan), view);
+            history_key(&ctx, &mut app, Key::Z, Modifiers::NONE);
+            assert_eq!(app.s.selection.len(), start);
+            app.array_panel.show_gizmo = false;
+            stage_wheel(&ctx, &mut app, pos, 1.0);
+            assert!(app.view.zoom > view.0);
+            assert_eq!(app.s.selection.len(), start);
+        }
+    }
+
+    fn stage_wheel(ctx: &egui::Context, app: &mut App, pos: Pos2, y: f32) {
+        frame(ctx, app, vec![Event::PointerMoved(pos), Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line, delta: vec2(0.0, y), modifiers: Modifiers::COMMAND,
+            phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel,
+        }]);
+        nodes(ctx, app);
+    }
+
+    #[test]
+    fn stage_grid_wheel_respects_lock_and_leaves_interior_and_corners_to_zoom() {
+        let (mut app, ctx) = linear_app();
+        app.array_panel.select_mode(&mut app.s, Some(Mode::Grid));
+        nodes(&ctx, &mut app);
+        let grid = |app: &App| app.array_panel.settings.as_ref().unwrap().grid.geometry;
+        let initial = grid(&app);
+        let [x, y] = initial.start;
+        let [dx, dy] = initial.endpoints().extent();
+        let zoom = app.view.zoom;
+        let top = screen(&app, [x + dx * 0.5, y]);
+        let left = screen(&app, [x, y + dy * 0.5]);
+        let pan = app.view.pan;
+        for pos in [top, left] {
+            frame(&ctx, &mut app, vec![Event::PointerMoved(pos), Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, 20.0), modifiers: Modifiers::NONE,
+                phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Trackpad,
+            }]);
+        }
+        assert_eq!(grid(&app), initial, "partial steps crossed Grid axes");
+        assert_eq!(app.view.pan, pan);
+        stage_wheel(&ctx, &mut app, top, 1.0);
+        let [columns, rows] = initial.counts;
+        assert_eq!(grid(&app).counts, [columns + 1, rows]);
+        stage_wheel(&ctx, &mut app, left, -1.0);
+        assert_eq!(grid(&app).counts, [columns + 1, rows - 1]);
+        let lock = nodes(&ctx, &mut app).into_iter().find(|(_, n)| n.label() == Some("Lock row and column counts")).unwrap().1;
+        click(&ctx, &mut app, &lock);
+        stage_wheel(&ctx, &mut app, left, -1.0);
+        assert_eq!(grid(&app).counts, [columns; 2]);
+        assert_eq!(app.s.selection.len(), (columns * columns) as usize);
+        assert_eq!(app.view.zoom, zoom);
+        for point in [[x + dx * 0.5, y + dy * 0.5], [x + dx, y]] {
+            let pos = screen(&app, point);
+            let before = app.view.zoom;
+            stage_wheel(&ctx, &mut app, pos, 1.0);
+            assert!(app.view.zoom > before);
+            assert_eq!(grid(&app).counts, [columns; 2]);
+        }
+    }
+
+    #[test]
+    fn count_wheel_keeps_grid_axes_independent_until_locked() {
+        use egui::MouseWheelUnit::Line;
+        let (mut app, ctx) = linear_app();
+        app.array_panel.select_mode(&mut app.s, Some(Mode::Grid));
+        let counts = |app: &App| app.array_panel.settings.as_ref().unwrap().grid.geometry.counts;
+        let [x, y] = counts(&app);
+        wheel_at(&ctx, &mut app, "Rows", Line, 0.5);
+        wheel_at(&ctx, &mut app, "Columns", Line, 0.5);
+        assert_eq!(counts(&app), [x, y]);
+        wheel_at(&ctx, &mut app, "Columns", Line, 0.5);
+        wheel_at(&ctx, &mut app, "Rows", Line, -1.0);
+        assert_eq!(counts(&app), [x + 1, y - 1]);
+        let lock = nodes(&ctx, &mut app).into_iter().find(|(_, n)| n.label() == Some("Lock row and column counts")).unwrap().1;
+        click(&ctx, &mut app, &lock);
+        wheel_at(&ctx, &mut app, "Rows", Line, 100.0);
+        let max = MAX_ARRAY_INSTANCES.isqrt();
+        assert_eq!(counts(&app), [max; 2]);
+        assert_eq!(app.s.selection.len(), (max * max) as usize);
+        wheel_at(&ctx, &mut app, "Columns", Line, -100.0);
+        assert_eq!(counts(&app), [1; 2]);
+        let stage = app.stage_cache.canvas.center();
+        let pan = app.view.pan;
+        frame(&ctx, &mut app, vec![Event::PointerMoved(stage)]);
+        assert_eq!(app.view.pan, pan, "wheel tail reached the Stage");
+        // Scrolling elsewhere must still bring the bottom actions into reach.
+        let cancel = commit_control(&ctx, &mut app, "Cancel");
+        click(&ctx, &mut app, &cancel);
+        assert!(!app.s.array_preview_active());
     }
 
     #[test]
