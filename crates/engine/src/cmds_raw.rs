@@ -428,22 +428,21 @@ fn shared_points(s: &mut Session, positions: &[Vec2], anchors: &[(ElementId, Vec
     for e in kf.elements.iter_mut() {
         let Some(sh) = mergeable(e) else { continue };
         let bounds = reach(sh, &e.transform);
-        let Some(inv) = e.transform.inverse() else { continue };
-        let local: Vec<_> = positions.iter().enumerate().filter(|(_, p)| bounds.contains(**p)).map(|(i, p)| (i, inv.apply(*p))).collect();
-        if local.is_empty() {
+        let nearby: Vec<_> = positions.iter().copied().enumerate().filter(|(_, p)| bounds.contains(*p)).collect();
+        if nearby.is_empty() || e.transform.inverse().is_none() {
             continue;
         }
-        let tol = SNAP / e.transform.mean_scale().max(1e-6);
         let mut path = (*sh.path).clone();
         let len = path.cmds.len();
         path.close_explicitly();
-        for &(_, at) in &local {
-            let moving = rawgeom::anchors_at(&mut path, at, tol);
+        for &(_, at) in &nearby {
+            let moving = rawgeom::anchors_at_transformed(&mut path, &e.transform, at, SNAP);
             split_at_junctions(&mut path, e, &moving, anchors);
         }
         let before = count;
         for (cmd, p) in path.editable_anchors() {
-            if let Some(&(i, _)) = local.iter().find(|(_, q)| p.distance(*q) <= tol) {
+            let stage = e.transform.apply(p);
+            if let Some(&(i, _)) = nearby.iter().find(|(_, q)| stage.distance(*q) <= SNAP) {
                 out[i].push((e.id, cmd));
                 count += 1;
                 if count > MAX_POINTS {

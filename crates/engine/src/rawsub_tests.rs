@@ -114,6 +114,44 @@ fn drag_junction_endpoint(top: f32, bottom: f32) {
     check_junction(&s, top, bottom, &distant);
 }
 
+// Keep the same stage drawing but store the blue side under a non-uniform
+// transform. Its midpoint is only 0.1 local units from either end.
+fn stretched_junction() -> Session {
+    let mut s = junction_drawing();
+    let blue = s.editable_keyframe().unwrap().elements.iter_mut().find(|e| fill_color(e) == Some(Rgba::hex(0x0000ff))).unwrap();
+    let e = Arc::make_mut(blue);
+    let scale = Affine::scale(0.005, 200.0);
+    if let ElementKind::Shape(sh) = &mut e.kind {
+        sh.path = Arc::new(sh.path.transformed(&scale.inverse().unwrap()));
+        e.transform = e.transform.mul(&scale);
+    }
+    s
+}
+
+#[test]
+fn stretched_junction_stays_fixed_during_endpoint_drag_and_merge() {
+    let mut s = stretched_junction();
+    let distant = fills(&s).into_iter().find(|e| fill_color(e) == Some(Rgba::hex(0xffff00))).unwrap();
+    let r = run(&mut s, "raw.move_point", json!({"x": 40, "y": 0, "to_x": 28, "to_y": 0, "merge": false}));
+    check_junction(&s, 28.0, 40.0, &distant);
+    let moved: Vec<_> = r["points"].as_array().unwrap().iter().map(|p| &p[0]).collect();
+    run(&mut s, "raw.merge", json!({"ids": moved}));
+    check_junction(&s, 28.0, 40.0, &distant);
+}
+
+#[test]
+fn stretched_junction_drag_splits_the_side_instead_of_moving_its_endpoints() {
+    let mut s = stretched_junction();
+    run(&mut s, "raw.move_point", json!({"x": 40, "y": 20, "to_x": 28, "to_y": 20, "merge": false}));
+    let blue = fills(&s).into_iter().find(|e| fill_color(e) == Some(Rgba::hex(0x0000ff))).unwrap();
+    if let ElementKind::Shape(sh) = &blue.kind {
+        let anchors: Vec<_> = sh.path.editable_anchors().into_iter().map(|(_, p)| blue.transform.apply(p)).collect();
+        for p in [(40.0, 0.0), (28.0, 20.0), (40.0, 40.0)] {
+            assert!(has(&anchors, p), "missing {p:?} in {anchors:?}");
+        }
+    }
+}
+
 #[test]
 fn junction_endpoint_drag_opens_no_gap() {
     drag_junction_endpoint(28.0, 40.0);
