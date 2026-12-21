@@ -461,9 +461,17 @@ fn move_point(s: &mut Session, p: &Value) -> Result<Value> {
     if points.iter().any(|(id, _)| !moved.contains(id)) {
         return Err(EngineError::Param("a point to move is not on the active layer at this frame".into()));
     }
-    let ids: Vec<ElementId> = moved.into_iter().collect();
+    let ids: Vec<ElementId> = moved.iter().copied().collect();
+    // An older drawing may have raw paint above an object. Correct the live
+    // preview too, since the Stage defers raw.merge until mouse-up. For a
+    // single command, merge in the original source runs before moving pieces.
     if merge_after {
-        remerge_in_place(s, &ids)?;
+        if let Some(pieces) = remerge_in_place_ids(s, &ids)? {
+            moved = pieces.into_iter().collect();
+        }
+        merge::place_edited_raw(&mut s.editable_keyframe()?.elements, &moved);
+    } else {
+        merge::place_edited_raw(&mut kf.elements, &moved);
     }
     Ok(json!({
         "x": target.x, "y": target.y,
@@ -717,7 +725,7 @@ fn marquee_layer(s: &mut Session, r: &Rect, mut picked: Vec<ElementId>, partial:
         // Parts already selected (an earlier marquee, with Shift) stay selected, cut or not.
         let parts: Vec<Part> = idx.iter().filter_map(|&i| existing.get(i)).map(|e| Part::Shape(e.as_ref(), s.selection.contains(here, e.id))).collect();
         let cutter = Path::rect(r.min.x, r.min.y, r.width(), r.height());
-        match merge::remerge_with(s, &parts, Some(&cutter)) {
+        match merge::remerge_for_replace(s, &existing, &idx, &parts, Some(&cutter), false) {
             Some(rm) if !rm.inside.is_empty() => {
                 origin = rm.from.iter().filter_map(|&(piece, part)| idx.get(part).and_then(|&i| existing.get(i)).map(|e| (piece, e.id))).collect();
                 cut = rm.inside.len();
@@ -726,7 +734,7 @@ fn marquee_layer(s: &mut Session, r: &Rect, mut picked: Vec<ElementId>, partial:
                 let mut inside = rm.inside;
                 inside.extend(rm.picked.iter().filter(|id| !inside.contains(id)).copied().collect::<Vec<_>>());
                 picked.extend(inside.iter().copied());
-                merge::replace(s, &idx, &parts, &rm.from, rm.out, false)?;
+                merge::replace(s, &idx, rm.piece_runs, rm.out, None)?;
                 inside_all = inside;
             }
             // Only their bounds reached in: nothing of them is under the marquee.
@@ -1025,7 +1033,7 @@ fn lasso_layer(s: &mut Session, cutter: &Path, mut picked: Vec<ElementId>, parti
         let idx: Vec<usize> = existing.iter().enumerate().filter(|(_, e)| partial.contains(&e.id)).map(|(i, _)| i).collect();
         // Parts already selected (an earlier selection, with Shift) stay selected, cut or not.
         let parts: Vec<Part> = idx.iter().filter_map(|&i| existing.get(i)).map(|e| Part::Shape(e.as_ref(), s.selection.contains(here, e.id))).collect();
-        match merge::remerge_with(s, &parts, Some(cutter)) {
+        match merge::remerge_for_replace(s, &existing, &idx, &parts, Some(cutter), false) {
             Some(rm) if !rm.inside.is_empty() => {
                 origin = rm.from.iter().filter_map(|&(piece, part)| idx.get(part).and_then(|&i| existing.get(i)).map(|e| (piece, e.id))).collect();
                 cut = rm.inside.len();
@@ -1034,7 +1042,7 @@ fn lasso_layer(s: &mut Session, cutter: &Path, mut picked: Vec<ElementId>, parti
                 let mut inside = rm.inside;
                 inside.extend(rm.picked.iter().filter(|id| !inside.contains(id)).copied().collect::<Vec<_>>());
                 picked.extend(inside.iter().copied());
-                merge::replace(s, &idx, &parts, &rm.from, rm.out, false)?;
+                merge::replace(s, &idx, rm.piece_runs, rm.out, None)?;
                 inside_all = inside;
             }
             // Only their bounds reached the loop's box: nothing of them lies inside the loop.
@@ -1117,10 +1125,10 @@ pub(crate) fn remerge_in_place_mapped(s: &mut Session, ids: &[ElementId]) -> Res
     let here = s.layer;
     let parts: Vec<Part> = touching.iter().filter_map(|&i| existing.get(i)).map(|e| Part::Shape(e.as_ref(), s.selection.contains(here, e.id))).collect();
     // Too much to merge at once: the shapes stay as edited.
-    let Some(rm) = merge::remerge_with(s, &parts, None) else { return Ok(RemergeMap::default()) };
+    let Some(rm) = merge::remerge_edit(s, &existing, &touching, &parts) else { return Ok(RemergeMap::default()) };
     let gone: Vec<ElementId> = touching.iter().filter_map(|&i| existing.get(i)).map(|e| e.id).collect();
     let from: Vec<(ElementId, ElementId)> = rm.from.iter().filter_map(|&(piece, part)| touching.get(part).and_then(|&i| existing.get(i)).map(|e| (piece, e.id))).collect();
-    merge::replace(s, &touching, &parts, &rm.from, rm.out, false)?;
+    merge::replace(s, &touching, rm.piece_runs, rm.out, None)?;
     s.selection.retain(|l, id| l != here || !gone.contains(&id));
     s.selection.extend_on(here, rm.picked);
     Ok(RemergeMap { gone, from })

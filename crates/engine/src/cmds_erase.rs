@@ -135,7 +135,7 @@ pub(crate) fn erase_with(s: &mut Session, eraser: &Path, mode: EraseMode, start:
     let selected = s.selection.clone();
     let shape = |i: &usize| el(i).map(|e| Part::Shape(e, selected.contains(here, e.id)));
     let parts: Vec<Part> = targets.iter().filter_map(shape).chain(std::iter::once(Part::Eraser(eraser))).chain(rest_fills.iter().filter_map(shape)).chain(rest_lines.iter().filter_map(shape)).collect();
-    let Some(rm) = merge::remerge_with(s, &parts, None) else {
+    let Some(rm) = merge::remerge_for_replace(s, &els, &members, &parts, None, false) else {
         s.doc = before;
         return Err(EngineError::State("there is too much artwork under the eraser to erase at once; erase a smaller area".into()));
     };
@@ -149,7 +149,7 @@ pub(crate) fn erase_with(s: &mut Session, eraser: &Path, mode: EraseMode, start:
     }
     let ids: Vec<u64> = rm.out.iter().map(|e| e.id.0).collect();
     let gone: Vec<ElementId> = members.iter().filter_map(el).map(|e| e.id).collect();
-    merge::replace(s, &members, &parts, &rm.from, rm.out, false)?;
+    merge::replace(s, &members, rm.piece_runs, rm.out, None)?;
     // What stays selected: the rest of the selection, and what is left of selected shapes.
     s.selection.retain(|l, id| l != here || !gone.contains(&id));
     s.selection.extend_on(here, rm.picked);
