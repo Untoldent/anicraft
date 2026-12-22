@@ -522,6 +522,13 @@ impl Autosaver {
         self.send(|tag| Job::Write { doc: Box::new(doc), meta: Box::new(meta), tag })
     }
 
+    /// The sender and its destination belong to one writer for its entire lifetime. A
+    /// replacement writer must receive a new checkpoint, even if its paths look the same.
+    pub fn owns_checkpoint(&self, checkpoint: &Checkpoint) -> bool {
+        self.tx.as_ref().is_some_and(|tx| Weak::ptr_eq(&checkpoint.tx, &Arc::downgrade(tx)))
+            && self.lock.as_ref().is_some_and(|lock| lock.id == checkpoint.id && lock.dir == checkpoint.dir)
+    }
+
     pub fn checkpoint(&self, doc: &Document, original: Option<&Path>) -> Option<Checkpoint> {
         let lock = self.lock.as_ref()?;
         Some(Checkpoint {

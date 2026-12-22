@@ -179,6 +179,11 @@ impl DocSaver {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    pub fn owns_checkpoint(&self, copy: &recovery::Checkpoint) -> bool {
+        self.saver.as_ref().is_some_and(|writer| writer.owns_checkpoint(copy))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn graphics_checkpoint(&self, s: &anicraft_engine::Session) -> Option<recovery::Checkpoint> {
         self.saver.as_ref()?.checkpoint(s.committed_document().0, s.path.as_deref())
     }

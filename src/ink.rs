@@ -130,6 +130,12 @@ impl Recovery {
         }
     }
 
+    pub fn matches(&self, app: &App) -> bool {
+        self.strokes.len() == app.ink.len()
+            && self.strokes.iter().zip(&app.ink).all(|((params, mode), p)| Arc::ptr_eq(params, &p.params) && *mode == p.mode)
+            && self.context.matches(&app.s)
+    }
+
     /// Replay against the checkpoint only after confirmed loss. Tracing again here is bounded
     /// and independent of the original workers and their repaint callbacks. A separate thread
     /// lets the painter's panic hook wait without running brush code while already panicking.

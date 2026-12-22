@@ -34,6 +34,8 @@ struct Snapshot {
 }
 
 struct TabSnapshot {
+    origin: u64,
+    state: anicraft_engine::StateId,
     original: Option<PathBuf>,
     recovery: TabRecovery,
 }
@@ -41,38 +43,70 @@ struct TabSnapshot {
 enum TabRecovery {
     Unmodified,
     Unavailable,
-    Checkpoint(Checkpoint),
-    /// Only the active tab can have deferred ink. Tabs finish it before parking a document.
-    PendingInk { checkpoint: Checkpoint, ink: Box<crate::ink::Recovery>, was_dirty: bool },
+    Checkpoint { copy: Checkpoint, ink: Option<Box<crate::ink::Recovery>>, was_dirty: bool },
+}
+
+impl TabSnapshot {
+    fn refresh(&mut self, app: &crate::app::App, session: &anicraft_engine::Session, saver: &crate::autosave::DocSaver) {
+        let dirty = session.is_dirty();
+        let pending = std::ptr::eq(session, &app.s) && !app.ink.is_empty();
+        let (_, state) = session.committed_document();
+        let same_path = self.original == session.path;
+        if !same_path {
+            self.original.clone_from(&session.path);
+        }
+        if !dirty && !pending {
+            self.recovery = TabRecovery::Unmodified;
+            return;
+        }
+        if !same_path || self.state != state || !matches!(&self.recovery, TabRecovery::Checkpoint { copy, .. } if saver.owns_checkpoint(copy)) {
+            self.state = state;
+            self.recovery = match saver.graphics_checkpoint(session) {
+                Some(copy) => TabRecovery::Checkpoint { copy, ink: None, was_dirty: dirty },
+                None => TabRecovery::Unavailable,
+            };
+        }
+        // A worker finishing doesn't change the queue. Only polling applies a prefix to the
+        // document, leaving just the suffix to replay on top of that new state.
+        if let TabRecovery::Checkpoint { ink, was_dirty, .. } = &mut self.recovery {
+            *was_dirty = dirty;
+            if !pending {
+                *ink = None;
+            } else if ink.as_ref().is_none_or(|saved| !saved.matches(app)) {
+                *ink = Some(Box::new(crate::ink::Recovery::capture(app)));
+            }
+        }
+    }
 }
 
 impl Snapshot {
     fn capture(app: &crate::app::App) -> Self {
         let mut snapshot = Self::default();
-        for (session, saver) in crate::tabs::graphics_sessions(app) {
-            let was_dirty = session.is_dirty();
-            let has_ink = std::ptr::eq(session, &app.s) && !app.ink.is_empty();
-            let recovery = if was_dirty || has_ink {
-                match saver.graphics_checkpoint(session) {
-                    Some(checkpoint) if has_ink => TabRecovery::PendingInk {
-                        checkpoint,
-                        ink: Box::new(crate::ink::Recovery::capture(app)),
-                        was_dirty,
-                    },
-                    Some(checkpoint) => TabRecovery::Checkpoint(checkpoint),
-                    None => TabRecovery::Unavailable,
-                }
-            } else {
-                TabRecovery::Unmodified
-            };
-            snapshot.tabs.push(TabSnapshot { original: session.path.clone(), recovery });
-        }
+        snapshot.reconcile(app);
         snapshot
+    }
+
+    fn reconcile(&mut self, app: &crate::app::App) {
+        // Typically each session is already at the front of the remaining slice. Tab
+        // switches and reorders move the owned copies, keeping the active tab last.
+        let mut count = 0;
+        for (session, saver) in crate::tabs::graphics_sessions(app) {
+            let origin = session.origin;
+            if let Some(offset) = self.tabs[count..].iter().position(|tab| tab.origin == origin) {
+                self.tabs.swap(count, count + offset);
+            } else {
+                self.tabs
+                    .insert(count, TabSnapshot { origin, state: session.committed_document().1, original: None, recovery: TabRecovery::Unmodified });
+            }
+            self.tabs[count].refresh(app, session, saver);
+            count += 1;
+        }
+        self.tabs.truncate(count);
     }
 
     fn flush(&mut self) -> usize {
         let mut failures = 0;
-        for TabSnapshot { original, recovery } in self.tabs.drain(..) {
+        for TabSnapshot { original, recovery, .. } in self.tabs.drain(..) {
             let checkpoint = match recovery {
                 TabRecovery::Unmodified => None,
                 TabRecovery::Unavailable => {
@@ -80,11 +114,11 @@ impl Snapshot {
                     crate::startup::line("no graphics recovery writer for a modified document"); // i18n-exempt: startup log
                     None
                 }
-                TabRecovery::Checkpoint(checkpoint) => Some(checkpoint),
-                TabRecovery::PendingInk { mut checkpoint, ink, was_dirty } => {
-                    let (changed, failed) = ink.apply(checkpoint.document_mut());
+                TabRecovery::Checkpoint { copy, ink: None, .. } => Some(copy),
+                TabRecovery::Checkpoint { mut copy, ink: Some(ink), was_dirty } => {
+                    let (changed, failed) = ink.apply(copy.document_mut());
                     failures += failed;
-                    (changed || was_dirty).then_some(checkpoint)
+                    (changed || was_dirty).then_some(copy)
                 }
             };
             if let Some(checkpoint) = checkpoint {
@@ -109,7 +143,9 @@ impl Snapshot {
 }
 
 struct WindowRecovery {
-    snapshot: Snapshot,
+    /// None once an ordinary quit has been accepted. Keep the exit hook armed so
+    /// even a final painter panic can exit without unwinding the lost renderer.
+    snapshot: Option<Snapshot>,
     options: crate::WindowOptions,
     finish_session: Box<dyn FnOnce()>,
 }
@@ -121,17 +157,28 @@ thread_local! {
 }
 
 pub fn begin_window(app: &crate::app::App, options: crate::WindowOptions, finish_session: impl FnOnce() + 'static) {
-    BEFORE_PAINT.with(|slot| slot.replace(Some(WindowRecovery { snapshot: Snapshot::capture(app), options, finish_session: Box::new(finish_session) })));
+    BEFORE_PAINT.with(|slot| {
+        slot.replace(Some(WindowRecovery { snapshot: Some(Snapshot::capture(app)), options, finish_session: Box::new(finish_session) }))
+    });
 }
 
 pub fn finished_window() {
     BEFORE_PAINT.with(|slot| slot.take());
 }
 
+pub fn accept_quit(app: &mut crate::app::App) {
+    let armed = BEFORE_PAINT.with(|slot| slot.borrow_mut().as_mut().and_then(|window| window.snapshot.take()).is_some());
+    if armed {
+        // Drain queued writes and remove existing copies before the final paint.
+        // on_exit would otherwise do this too late for a confirmed device loss.
+        crate::tabs::finish_all(app, true);
+    }
+}
+
 pub fn prepare_paint(app: &crate::app::App) {
     BEFORE_PAINT.with(|slot| {
-        if let Some(window) = slot.borrow_mut().as_mut() {
-            window.snapshot = Snapshot::capture(app);
+        if let Some(snapshot) = slot.borrow_mut().as_mut().and_then(|window| window.snapshot.as_mut()) {
+            snapshot.reconcile(app);
         }
     });
     check_device();
@@ -175,13 +222,14 @@ fn lost_painter_panic(file: &str, message: &str) -> bool {
 }
 
 fn handoff(why: &str, window: WindowRecovery) -> ! {
+    let Some(snapshot) = window.snapshot else {
+        (window.finish_session)();
+        std::process::exit(0);
+    };
     crate::startup::line(&format!("reopening in a fresh process after graphics device loss ({why})"));
     crate::startup::lost_mid_session();
-    let (replacement, failures) = save_and_replace(
-        window.snapshot,
-        |snapshot| crate::startup::replace_lost_window(&snapshot.files, &window.options),
-        window.finish_session,
-    );
+    let (replacement, failures) =
+        save_and_replace(snapshot, |snapshot| crate::startup::replace_lost_window(&snapshot.files, &window.options), window.finish_session);
     match replacement {
         Ok(_replacement) => {
             // Keep the pipe alive through exit. The failed graphics stack must not unwind.
@@ -504,6 +552,10 @@ fn close_for_stuck_surface(app: &mut crate::app::App, ctx: &egui::Context) {
 pub static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
+#[path = "gpu_watch_tests.rs"]
+mod checkpoint_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use eframe::egui_wgpu::SurfaceErrorAction as A;
@@ -819,8 +871,8 @@ mod tests {
         begin_window(&app, crate::WindowOptions::default(), || {});
         prepare_paint(&app);
         let (_, mut window) = take_recovery(Some("confirmed device loss".into())).unwrap();
-        assert_eq!(window.snapshot.flush(), 0);
-        assert!(window.snapshot.files.is_empty(), "reopening the saved file alone would lose the stroke");
+        assert_eq!(window.snapshot.as_mut().unwrap().flush(), 0);
+        assert!(window.snapshot.as_ref().unwrap().files.is_empty(), "reopening the saved file alone would lose the stroke");
         let recovered = format::load(&recovery::document_path(&dir, &id)).unwrap();
         let recovered = Session::new(recovered);
         assert_eq!(recovered.visible_elements().len(), 1);
@@ -896,11 +948,15 @@ mod tests {
         assert!(take_painter_recovery(confirmed(), "src/app.rs", "an unrelated panic").is_none());
         let (_, window) = take_painter_recovery(confirmed(), "src/renderer.rs", panic).unwrap();
         assert!(take_recovery(confirmed()).is_none(), "the paint snapshot is consumed once");
-        let (result, failures) = save_and_replace(window.snapshot, |_| {
-            let load = |id| format::load(&recovery::document_path(&dir, id)).unwrap();
-            assert_eq!(load(&parked), parked_doc);
-            Ok(load(&active))
-        }, window.finish_session);
+        let (result, failures) = save_and_replace(
+            window.snapshot.unwrap(),
+            |_| {
+                let load = |id| format::load(&recovery::document_path(&dir, id)).unwrap();
+                assert_eq!(load(&parked), parked_doc);
+                Ok(load(&active))
+            },
+            window.finish_session,
+        );
         assert_eq!(failures, 0);
         let recovered = result.unwrap();
         assert_eq!(app.s.doc, before, "the handoff did not paint into the live session");
@@ -917,7 +973,7 @@ mod tests {
         begin_window(&app, crate::WindowOptions::default(), || {});
         prepare_paint(&app);
         let (_, mut window) = take_recovery(confirmed()).unwrap();
-        assert_eq!(window.snapshot.flush(), 0);
+        assert_eq!(window.snapshot.as_mut().unwrap().flush(), 0);
         assert_eq!(format::load(&recovery::document_path(&dir, &active)).unwrap(), recovered, "a refreshed snapshot does not paint strokes twice");
         drop(app);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -976,10 +1032,15 @@ mod tests {
 
         let (spawned, failures) = save_and_replace(
             Snapshot {
-                tabs: vec![
-                    TabSnapshot { original: None, recovery: TabRecovery::Checkpoint(broken) },
-                    TabSnapshot { original: None, recovery: TabRecovery::Checkpoint(good) },
-                ],
+                tabs: [broken, good]
+                    .into_iter()
+                    .map(|copy| TabSnapshot {
+                        origin: 0,
+                        state: 0,
+                        original: None,
+                        recovery: TabRecovery::Checkpoint { copy, ink: None, was_dirty: true },
+                    })
+                    .collect(),
                 ..Snapshot::default()
             },
             |_| -> std::io::Result<()> {

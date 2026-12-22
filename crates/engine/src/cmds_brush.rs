@@ -324,6 +324,25 @@ impl RecoveryContext {
         }
     }
 
+    /// Pending strokes cannot cross another edit (ADR 0129). Check the replay target
+    /// and inputs too, since e.g. changing the selection need not change the document.
+    /// Compare immutable gesture/cut states by id, never traverse their documents.
+    pub fn matches(&self, s: &Session) -> bool {
+        self.origin == s.origin && self.state == s.state && self.saved_state == s.saved_state
+            && self.scene == s.scene && self.frame == s.frame && self.layer == s.layer
+            && self.gesture.as_ref().map(|g| g.state) == s.gesture.as_ref().map(|g| g.state)
+            && self.provisional.as_ref().map(|p| p.state) == s.provisional.as_ref().map(|p| p.state)
+            && self.gesture_cut.is_some() == s.gesture_cut.is_some()
+            // An EditLevel can hold a whole document in its return path. Painting only
+            // needs the open timeline and instance at each level.
+            && self.editing.len() == s.editing.len()
+            && self.editing.iter().zip(&s.editing).all(|(a, b)| {
+                a.open == b.open && a.instance == b.instance && a.transform == b.transform && a.frame == b.frame && a.layer == b.layer
+            })
+            && self.selection == s.selection && self.floating == s.floating
+            && self.style == s.style && self.brushes == s.brushes
+    }
+
     /// Build the session on the thread that will replay the strokes. The checkpoint's document
     /// already came from an editor, so it needs no import sanitation or selection reset.
     pub fn into_session(self, doc: Document) -> Session {

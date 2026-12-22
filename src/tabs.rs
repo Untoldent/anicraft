@@ -714,6 +714,10 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
         }
         let Some(&id) = flow.ids.first() else {
             if flow.quit {
+                // All versions have a final decision. A late device loss must not turn
+                // this ordinary quit into a restart with discarded work.
+                #[cfg(not(target_arch = "wasm32"))]
+                crate::gpu_watch::accept_quit(app);
                 app.allow_close = true;
                 ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
             }
@@ -758,7 +762,7 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
 }
 
 /// Moves the tab at `from` to `to` in the bar; the shown document stays shown.
-fn move_tab(app: &mut App, from: usize, to: usize) {
+pub(super) fn move_tab(app: &mut App, from: usize, to: usize) {
     let n = app.tabs.len();
     if from == to || from >= n || to >= n {
         return;
