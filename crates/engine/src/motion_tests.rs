@@ -164,6 +164,21 @@ fn property_key_commands_and_segment_eases() {
 }
 
 #[test]
+fn an_ordinary_motion_path_uses_the_edited_position_ease_after_reopen() {
+    let mut s = tweened();
+    run(&mut s, "motion.set_path", json!({"d": "M 5 5 L 105 5"}));
+    let start = pos(&mut s, 0);
+    let linear = pos(&mut s, 12);
+    run(&mut s, "motion.set_ease", json!({"property": "x", "frame": 12, "easing": "QuadIn"}));
+    let eased = pos(&mut s, 12);
+    assert!(start.0 < eased.0 && eased.0 < linear.0);
+    let mut reopened = Session::new(format::from_json(&format::to_json(&s.doc).unwrap()).unwrap());
+    assert_eq!(pos(&mut reopened, 12), eased);
+    run(&mut reopened, "ease.set", json!({"property": "x", "frame": 12, "easing": "Linear"}));
+    assert_eq!(pos(&mut reopened, 12), linear);
+}
+
+#[test]
 fn f6_inside_a_motion_tween_keys_every_property_without_splitting_the_span() {
     let mut s = tweened();
     run(&mut s, "motion.set_key", json!({"property": "x", "frame": 20, "value": 105}));

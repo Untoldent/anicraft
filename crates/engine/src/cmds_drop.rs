@@ -24,7 +24,7 @@ pub enum DropKind {
     Document,
     /// `.svg`.
     Drawing,
-    /// `.png`, `.jpg`, `.jpeg`.
+    /// `.png`, `.jpg`, `.jpeg`, `.bmp`, `.webp`, `.gif`.
     Image,
     /// `.wav`, `.ogg`, `.mp3`.
     Sound,
@@ -67,14 +67,14 @@ pub fn kind_of(path: &Path) -> DropKind {
     match ext.as_deref() {
         Some("anicraft") => DropKind::Document,
         Some("svg") => DropKind::Drawing,
-        Some("png" | "jpg" | "jpeg") => DropKind::Image,
+        _ if crate::cmds_file::is_image(path) => DropKind::Image,
         _ if crate::cmds_sound::is_sound(path) => DropKind::Sound,
         _ => DropKind::Unsupported,
     }
 }
 
 /// The message for a file AniCraft can't take.
-pub const UNSUPPORTED: &str = "AniCraft opens .anicraft, .fla and .xfl documents and Lottie animations, and imports SVG drawings, PNG and JPEG images, and WAV, Ogg and MP3 sounds";
+pub const UNSUPPORTED: &str = "AniCraft opens .anicraft, .fla and .xfl documents and Lottie animations, and imports SVG drawings, PNG, JPEG, BMP, WebP and GIF images, and WAV, Ogg and MP3 sounds";
 
 /// What dropping a file of `kind` on `target` does.
 pub fn route(kind: DropKind, target: DropTarget) -> DropAction {
@@ -98,7 +98,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Import Dropped Files",
         menu: "",
         shortcut: None,
-        params: "{paths: [..] (or path; SVG, PNG, JPEG, WAV, OGG, MP3; at most 64), to: stage | library | timeline, x?, y? (stage and timeline: the point in the edited space to centre on, default the stage centre), folder? (library: a folder id), layer, frame (timeline: a layer id and a frame, from 0)} → {elements, items, layers}: on the stage each drawing, image and sound goes onto the active layer's keyframe at the playhead, centred on the drop point (a drawing with several layers or masks gets its own layers, as Import to Stage); in the Library images and sounds are added, and drawings become graphic symbols, into `folder`; on the timeline the playhead goes to the frame, a sound goes onto the layer's keyframe there (one sound per drop) and drawings and images onto the layer in a keyframe starting at that frame (made if needed, keeping what the frame showed; a drawing with several layers or masks goes in as a graphic symbol). One undo step",
+        params: "{paths: [..] (or path; SVG, PNG, JPEG, BMP, WebP, GIF, WAV, OGG, MP3; at most 64), to: stage | library | timeline, x?, y? (stage and timeline: the point in the edited space to centre on, default the stage centre), folder? (library: a folder id), layer, frame (timeline: a layer id and a frame, from 0)} → {elements, items, layers}: on the stage each drawing, image and sound goes onto the active layer's keyframe at the playhead, centred on the drop point (a drawing with several layers or masks gets its own layers, as Import to Stage); in the Library images and sounds are added, and drawings become graphic symbols, into `folder`; on the timeline the playhead goes to the frame, a sound goes onto the layer's keyframe there (one sound per drop) and drawings and images onto the layer in a keyframe starting at that frame (made if needed, keeping what the frame showed; a drawing with several layers or masks goes in as a graphic symbol). One undo step",
         mutates: true,
         run: drop,
     }]

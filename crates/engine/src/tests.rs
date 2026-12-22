@@ -851,6 +851,8 @@ fn panic_hunt(only: &str) {
         json!({"id": 3, "profile": [[0, 1e30, -5], ["x"], [0.5, 16, 16]], "index": u64::MAX, "t": -0.5, "left": 1e9, "width": f64::MAX}),
         json!({"id": 3, "profile": "taper_both", "index": 0, "t": 1, "x": 1e30, "y": -1e30, "left": 0, "right": 16}),
         json!({"profile": (0..500).map(|i| json!([f64::from(i) / 500.0, 2, 2])).collect::<Vec<_>>()}),
+        json!({"mode": "grid", "rows": 0, "columns": u64::MAX, "spacing_x": -1e38, "flip_on_reverse": "yes"}),
+        json!({"mode": "grid", "rows": 3, "columns": 2, "spacing_x": -50, "spacing_y": -25}),
         // Brush presets, curves and the Paint Brush (ADR 0068): junk, extremes, both modes.
         json!({"points": [[0, 0, 0.5], [300, 40, 1], [600, 0, 0]], "preset": "chalk", "as_stroke": true, "curve": [[0, 1], [0.5, 0], [1, 1]], "taper_start": 50, "taper_end": 50}),
         json!({"points": [[0, 0], [1e5, 1e5]], "preset": "dotted", "spacing": 5, "jitter": 50, "size": 2000, "name": "x", "to": "y"}),
@@ -2562,6 +2564,84 @@ fn video_export_streams_frames_to_ffmpeg_or_explains_how_to_get_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn video_export_failed_or_cancelled_leaves_existing_file_intact() {
+    struct Dir(std::path::PathBuf);
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let dir = Dir(std::env::temp_dir().join(format!("anicraft-video-atomic-{}-{}", std::process::id(), crate::vfs::random_suffix())));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let leftovers = || -> Vec<String> {
+        std::fs::read_dir(&dir.0)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".anicraft-video-"))
+            .collect()
+    };
+    let mut s = Session::new(sample::demo());
+    let kept = dir.0.join("kept.webm");
+    let sentinel = b"keep-me-intact";
+    std::fs::write(&kept, sentinel).unwrap();
+
+    // A failing program that writes partial output to its last argument and exits non-zero must
+    // leave the existing file unchanged and clean up its temporary sibling file.
+    #[cfg(any(unix, windows))]
+    {
+        #[cfg(windows)]
+        let fail_prog = {
+            let p = dir.0.join("fail-ffmpeg.cmd");
+            std::fs::write(&p, "@echo off\r\n:loop\r\nif \"%~2\"==\"\" goto done\r\nshift\r\ngoto loop\r\n:done\r\necho partial>\"%~1\"\r\necho encoder failed 1>&2\r\nexit /b 1\r\n").unwrap();
+            p
+        };
+        #[cfg(unix)]
+        let fail_prog = {
+            let p = dir.0.join("fail-ffmpeg.sh");
+            std::fs::write(&p, "#!/bin/sh\nlast=\"\"\nfor a in \"$@\"; do last=\"$a\"; done\nprintf 'partial' > \"$last\"\necho 'encoder failed' >&2\nexit 1\n").unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700)).unwrap();
+            p
+        };
+        let err = s.execute("file.export_video", &json!({"path": kept.display().to_string(), "ffmpeg": fail_prog.display().to_string(), "from": 0, "to": 1, "scale": 0.1, "confirm": true})).unwrap_err();
+        assert!(err.to_string().contains("encoder failed"), "{err}");
+        assert_eq!(std::fs::read(&kept).unwrap(), sentinel, "a failing export must leave the existing file intact");
+        assert!(leftovers().is_empty(), "leftover temp files after failure: {:?}", leftovers());
+    }
+
+    // Missing ffmpeg also leaves the existing file intact and creates no temporary sibling.
+    let missing_prog = dir.0.join("no-such-ffmpeg");
+    assert!(s.execute("file.export_video", &json!({"path": kept.display().to_string(), "ffmpeg": missing_prog.display().to_string(), "from": 0, "to": 1, "scale": 0.1, "confirm": true})).is_err());
+    assert_eq!(std::fs::read(&kept).unwrap(), sentinel);
+    assert!(leftovers().is_empty(), "leftover temp files after missing ffmpeg: {:?}", leftovers());
+
+    // Where ffmpeg is available, verify cancellation keeps the existing file and success replaces it.
+    let program = std::env::var("ANICRAFT_FFMPEG").unwrap_or_else(|_| "ffmpeg".into());
+    let have = std::process::Command::new(&program).arg("-version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|st| st.success());
+    if !have {
+        eprintln!("no ffmpeg here: only the failing-export path was tested");
+        return;
+    }
+
+    let stop = std::sync::Arc::new(crate::publish::Control::default());
+    stop.cancel();
+    s.job = Some(stop);
+    let cancelled = s.execute("file.export_video", &json!({"path": kept.display().to_string(), "from": 0, "to": 5, "scale": 0.1, "confirm": true}));
+    s.job = None;
+    assert!(matches!(cancelled, Err(EngineError::Cancelled)), "{cancelled:?}");
+    assert_eq!(std::fs::read(&kept).unwrap(), sentinel, "a cancelled export must leave the existing file intact");
+    assert!(leftovers().is_empty(), "leftover temp files after cancel: {:?}", leftovers());
+
+    let v = run(&mut s, "file.export_video", json!({"path": kept.display().to_string(), "from": 0, "to": 2, "scale": 0.1, "confirm": true}));
+    assert_eq!(v["frames"], 3);
+    let bytes = std::fs::read(&kept).unwrap();
+    assert_ne!(bytes.as_slice(), sentinel, "a successful export replaces the existing file");
+    assert!(bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]), "replaced file should be a WebM container");
+    assert!(leftovers().is_empty(), "leftover temp files after success: {:?}", leftovers());
+}
+
 /// An 8×8 solid red JPEG (made with ffmpeg for this test).
 const TINY_JPEG_HEX: &str = "ffd8ffe000104a46494600010200000100010000fffe000f4c61766336332e322e31303000ffdb0043000804040404040505050505050606060606060606060606060607070708080807070706060707080808080909090808080809090a0a0a0c0c0b0b0e0e0e111114ffc4004c0001010000000000000000000000000000000601010100000000000000000000000000000607100100000000000000000000000000000000110100000000000000000000000000000000ffc00011080008000803012200021100031100ffda000c03010002110311003f008b004d7f7fffd9";
 
@@ -2624,6 +2704,39 @@ fn images_import_as_bitmaps_render_save_and_export() {
     // Anything else is refused cleanly.
     std::fs::write(dir.join("fake.png"), b"not an image").unwrap();
     assert!(s.execute("file.import", &json!({"path": dir.join("fake.png").display().to_string()})).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bmp_webp_and_gif_import_to_stage_and_library() {
+    use craft_image_codecs::{ChannelLayout, EncodeOptions, Format, Image};
+    let dir = std::env::temp_dir().join(format!("anicraft-bmp-import-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let rgba = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255];
+    let rgb: Vec<u8> = rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
+    let bmp_path = dir.join("sprite.bmp");
+    std::fs::write(&bmp_path, craft_image_codecs::encode(&Image::from_u8(2, 2, ChannelLayout::Rgb, rgb).unwrap(), Format::Bmp, &EncodeOptions::default()).unwrap()).unwrap();
+    let webp_path = dir.join("sprite.webp");
+    std::fs::write(&webp_path, craft_image_codecs::encode(&Image::from_u8(2, 2, ChannelLayout::Rgba, rgba.to_vec()).unwrap(), Format::WebP, &EncodeOptions::default()).unwrap()).unwrap();
+    let gif_path = dir.join("sprite.gif");
+    std::fs::write(&gif_path, craft_image_codecs::encode(&Image::from_u8(2, 2, ChannelLayout::Rgba, rgba.to_vec()).unwrap(), Format::Gif, &EncodeOptions::default()).unwrap()).unwrap();
+
+    let mut s = Session::default();
+    let v = run(&mut s, "file.import", json!({"path": bmp_path.display().to_string(), "x": 10, "y": 20}));
+    assert_eq!((v["width"].as_f64(), v["height"].as_f64()), (Some(2.0), Some(2.0)));
+    assert_eq!(s.doc.bitmaps.len(), 1);
+    assert!(s.doc.bitmaps[0].png.starts_with(b"\x89PNG"));
+    assert_eq!(s.doc.bitmaps[0].pixels().unwrap().rgba, rgba);
+
+    let v = run(&mut s, "file.import_to_library", json!({"path": webp_path.display().to_string()}));
+    assert_eq!((v["width"].as_u64(), v["height"].as_u64()), (Some(2), Some(2)));
+    let v = run(&mut s, "file.import_to_library", json!({"path": gif_path.display().to_string()}));
+    assert_eq!((v["width"].as_u64(), v["height"].as_u64()), (Some(2), Some(2)));
+    assert_eq!(s.doc.bitmaps.len(), 3);
+
+    let v = run(&mut s, "file.drop", json!({"path": bmp_path.display().to_string(), "to": "stage", "x": 50, "y": 40}));
+    assert_eq!(v["elements"].as_array().map(Vec::len), Some(1), "{v}");
+    assert_eq!(s.doc.bitmaps.len(), 4);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -85,8 +85,12 @@ impl MotionTween {
                 q.frame = shift(q.frame);
             }
         }
+        if let Some(timing) = &mut self.path_timing {
+            timing.end_frame = timing.end_frame.map(|end| if pinned.contains(&end) { shift(end) } else { end });
+        }
         // The limits keep every track in order; a pin whose keys moved apart lets go.
         self.pins = self.live_pins();
+        self.keep_timing_pin();
         (by, sel.into_iter().map(|(p, f)| (p, shift(f))).collect())
     }
 
@@ -137,14 +141,23 @@ impl MotionTween {
             t.keys = keys;
         }
         let mut pins: Vec<Pin> = Vec::with_capacity(self.pins.len());
+        let timing_end = self.path_timing.as_ref().and_then(|timing| timing.end_frame);
+        let mut moved_timing_end = None;
         for q in &self.pins {
             let frame = x_moves.iter().find(|(f, _)| *f == q.frame).map_or_else(|| u32::try_from(map(q.frame)).unwrap_or(u32::MAX), |m| m.1);
             if pins.last().is_none_or(|p| p.frame < frame) {
                 pins.push(Pin { frame, ..*q });
+                if timing_end == Some(q.frame) {
+                    moved_timing_end = Some(frame);
+                }
             }
+        }
+        if let Some(timing) = &mut self.path_timing {
+            timing.end_frame = moved_timing_end;
         }
         self.pins = pins;
         self.pins = self.live_pins();
+        self.keep_timing_pin();
     }
 
     /// This tween over `frames` frames followed by `next` (the next span's, whose object's own
@@ -156,7 +169,7 @@ impl MotionTween {
     /// split tween (joining two paths isn't supported yet).
     pub fn join(&self, base: &Element, frames: u32, next: &MotionTween, next_base: &Element) -> Option<MotionTween> {
         let pa = Props::of(base);
-        if frames > 0 && self.split_at(&pa, frames) == *next && self.apply(base, frames as f32) == *next_base {
+        if frames > 0 && self.split_at(&pa, frames).as_ref() == Some(next) && self.apply(base, frames as f32) == *next_base {
             return Some(self.clone());
         }
         if self.path.is_some() || next.path.is_some() || frames == 0 {
@@ -226,7 +239,12 @@ impl MotionTween {
             keys.truncate(super::MAX_KEYS);
             tracks.push(Track { property: p, keys });
         }
-        Some(MotionTween { target: self.target, tracks, path: None, orient: self.orient, pins: Vec::new(), keep_area: self.keep_area })
+        // A path added to the joined span uses exact playback only when both spans opted in.
+        Some(MotionTween {
+            target: self.target, tracks, path: None, path_timing: None,
+            exact_path_affine: self.exact_path_affine && next.exact_path_affine,
+            orient: self.orient, pins: Vec::new(), keep_area: self.keep_area,
+        })
     }
 }
 
@@ -379,7 +397,7 @@ mod tests {
             k.ease = Easing::CubicBezier(0.4, 0.0, 0.2, 1.0);
         }
         let props = Props::of(&base);
-        let tail = m.split_at(&props, 6);
+        let tail = m.split_at(&props, 6).unwrap();
         let tail_base = m.apply(&base, 6.0);
         assert_eq!(m.join(&base, 6, &tail, &tail_base), Some(m.clone()));
     }

@@ -138,8 +138,10 @@ pub(crate) fn write(s: &mut Session, at: &EaseAt, e: Easing) -> Result<Value> {
             let kf = l.keyframe_mut(i).ok_or_else(|| EngineError::State("the tween is gone".into()))?;
             let off = frame.saturating_sub(kf.start);
             let m = kf.motion.as_mut().ok_or_else(|| EngineError::State("the motion tween is gone".into()))?;
+            let includes = |p| property.is_none_or(|wanted| wanted == p);
+            crate::cmds_motion::check_position_ease(m, &kf.elements, off, includes)?;
             let mut set = Vec::new();
-            for t in m.tracks.iter_mut().filter(|t| property.is_none_or(|p| p == t.property)) {
+            for t in m.tracks.iter_mut().filter(|t| includes(t.property)) {
                 if let Some(k) = t.segment_at(off).and_then(|i| t.keys.get_mut(i)) {
                     k.ease = e.clone();
                     set.push(t.property.key());

@@ -97,7 +97,7 @@ pub struct Plan {
 /// Why a file can't go there, in the interface language.
 fn refusal(kind: DropKind, start: bool) -> String {
     match kind {
-        DropKind::Unsupported => tr!("AniCraft opens .anicraft, .fla and .xfl documents and Lottie animations, and imports SVG drawings, PNG and JPEG images, and WAV, Ogg and MP3 sounds").into(),
+        DropKind::Unsupported => tr!("AniCraft opens .anicraft, .fla and .xfl documents and Lottie animations, and imports SVG drawings, PNG, JPEG, BMP, WebP and GIF images, and WAV, Ogg and MP3 sounds").into(),
         _ if start => tr!("Open or create a document first, then drop drawings, images and sounds on its stage").into(),
         _ => tr!("Drop drawings, images and sounds on the stage or a layer's frame to place them, or on the Library to add them").into(),
     }
@@ -426,6 +426,9 @@ fn guess_name(mime: &str) -> &'static str {
         "image/svg+xml" => "drawing.svg",
         "image/png" => "image.png",
         "image/jpeg" => "image.jpg",
+        "image/bmp" | "image/x-ms-bmp" => "image.bmp",
+        "image/webp" => "image.webp",
+        "image/gif" => "image.gif",
         "audio/wav" | "audio/x-wav" | "audio/wave" => "sound.wav",
         "audio/ogg" => "sound.ogg",
         "audio/mpeg" | "audio/mp3" => "sound.mp3",
@@ -699,9 +702,12 @@ mod tests {
         frame(&mut app);
         assert!(app.status.as_ref().is_some_and(|s| s.error && s.text.contains("notes.txt")));
         assert!(app.confirm.is_none());
-        // The Dock's Quit closes the editor's window, which the close guard intercepts.
-        app.allow_close = true;
+        // The Dock's Quit asks about unsaved work before closing the editor's window.
         push_request(SystemRequest::Quit);
+        frame(&mut app);
+        assert!(app.tabs.asking() && !app.allow_close);
+        assert_eq!(crate::tabs::asked_about(&app), ["walk.anicraft"]);
+        crate::tabs::answer(&mut app, crate::tabs::Answer::Discard);
         let out = frame(&mut app);
         let closes = out.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.commands.contains(&egui::ViewportCommand::Close));
         assert!(closes, "a quit request closes the editor's window");

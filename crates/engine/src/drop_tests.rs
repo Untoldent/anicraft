@@ -43,6 +43,9 @@ fn drops_route_by_file_type_and_target() {
     assert_eq!(k("d.JPEG"), DropKind::Image);
     assert_eq!(k("d.jpg"), DropKind::Image);
     assert_eq!(k("e.png"), DropKind::Image);
+    assert_eq!(k("e.BMP"), DropKind::Image);
+    assert_eq!(k("e.webp"), DropKind::Image);
+    assert_eq!(k("e.gif"), DropKind::Image);
     assert_eq!(k("f.mp3"), DropKind::Sound);
     assert_eq!(k("g.ogg"), DropKind::Sound);
     assert_eq!(k("h.wav"), DropKind::Sound);

@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+## 0.4.0 (2026-12-19)
+
+* Brush strokes respond to shared tablet pressure on Windows, macOS, X11, Xwayland,
+  and native Wayland. On native Wayland, once a pen is first used over the editor, floating panels
+  and Test Movie stay inside the editor so the pen can still operate them; mouse-only sessions
+  keep their windows. Client-side title bars
+  still need a mouse.
+* **Tool flyouts** (#887, backlog P-024). Click a grouped button to use its displayed tool,
+  or hold and drag to choose another. The corner triangle, right-click, and keyboard also
+  open the choices. Each group remembers its last-used tool across restarts, including
+  tools chosen by shortcut. Snap to Objects and the fill and stroke swatches stay visible
+  while the tool list scrolls.
+
+* **Agents in the open window without the launcher.** Preferences › Agents › **Let AI agents
+  use this window** (off until you turn it on) lets agents edit the AniCraft window you have open through
+  plain `anicraft-cli mcp`, as the launcher's switch does with the suite's `AI-MCP` flag: the
+  same loopback link, token and agent folders. With the flag the launcher's switch still decides.
+  `--control` with `mcp --bridge` still works for now (deprecated). docs/mcp.md now starts with
+  how to set up the CLI, for the open window and headless.
+* **A failed or cancelled video export now leaves an existing file in place.** `file.export_video`
+  writes to a sibling temporary file and moves it into place only after ffmpeg succeeds, removing
+  the temporary file on failure or cancel.
+* **Array panel** (Window › Array): preview and commit Linear, Grid, and Radial
+  layouts, including Circle and Spiral. Property stops and easing vary transforms,
+  colour effects, and filters across instances. Spatial output can give each
+  instance a unique Symbol with its own timeline. Linear Arrays can create an
+  editable Classic Tween or Hold Keyframes. Circle and Spiral Arrays can create
+  editable Motion Tweens with independent property and path easing. Preview
+  edits have their own Undo/Redo, and each commit is one document undo step.
+* **Run-only `--theme` and `--scale` are no longer saved by unrelated preference writes** (#800).
+  Starting AniCraft with `--theme` or `--scale` now keeps your previously saved theme and
+  interface scale on disk when other settings (recent files, brushes, workspaces, rulers,
+  preferences) are saved; only choosing a theme or scale in Preferences replaces the saved value.
 * **Opening Lottie animations** (backlog P-062, ADR 0146; a user request). **File › Open…**
   opens a Lottie `.json` or dotLottie `.lottie` file as a new, unsaved document (`file.open`):
   layers in their order with their names and the frames they show, shapes with their fills,
@@ -71,6 +104,14 @@
     reported.
   * On the HTML page a Stream sound that doesn't loop now stops after its repeats, as it does
     everywhere else, instead of looping to the end of its span.
+* **BMP, WebP and GIF bitmap import** (backlog P-037). **File › Import › Import to Stage…**
+  (`file.import`), **Import to Library…** (`file.import_to_library`), drag-and-drop (`file.drop`)
+  and the file dialogs now read `.bmp`, `.webp` and `.gif` images in addition to PNG and JPEG,
+  converting them losslessly to PNG in the document (first frame only for animated GIF and WebP;
+  **Import Video…** still imports an animated GIF's frames through ffmpeg).
+* **Curves on either side of a crossing line stay independent** (#749): dragging a curve handle or
+  bending a curve at a junction where three or more edges meet (such as a straight line crossing a
+  curve) no longer turns the opposite curve's handle; smooth two-edge anchors still couple as before.
 * **Layer effects and the Frame Picker** (M7, ADR 0141; backlog P-026 and P-027; #464, #60,
   #452, #656). Both follow first versions by DadStay in outside PR #619, rebuilt.
   * **A colour effect, a blend mode and filters on a layer or on a keyframe.** Properties ›
@@ -92,6 +133,10 @@
 * **Lottie export includes placed bitmaps** (#755, reported by henok-ts): imported images and
   other placed bitmaps become image layers with embedded PNG assets, keeping their tweens,
   opacity and masks. Bitmap fills are still named in the export report.
+* **A first-use hint that a fill and its outline are separate pieces** (#343, backlog P-017):
+  the first time a click with the Selection tool takes one piece of merged drawing that has
+  others joined to it, the status bar says that a double-click selects them all. It is said
+  once; a preference remembers it.
 * **Third issue batch** (M8, ADR 0136; backlog P-012, P-018, P-020, P-021). Fifteen pull
   requests from outside, merged with their commits and listed below, by Yusuf Mantam (YusufMntm),
   Ap3pp3rs94 and Will Makes (WillMakes), with these fixes on top:

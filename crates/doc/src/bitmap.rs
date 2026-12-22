@@ -77,7 +77,8 @@ impl Bitmap {
         Some(Bitmap { id, name: name.into(), width, height, png: Arc::new(png), smoothing: true, decoded: Arc::new(decoded) })
     }
 
-    /// A bitmap from PNG or JPEG data (told apart by their signatures; JPEGs become PNG).
+    /// A bitmap from PNG, JPEG, BMP, WebP or GIF data (told apart by their signatures;
+    /// non-PNG images become PNG, keeping the first frame of an animated GIF or WebP).
     pub fn from_image(id: BitmapId, name: impl Into<String>, data: Vec<u8>) -> Result<Bitmap, ImageError> {
         let png = image_to_png(data)?;
         Bitmap::from_png(id, name, png).ok_or(ImageError::Unreadable)
@@ -128,9 +129,9 @@ pub fn decode_png(data: &[u8]) -> Option<Pixels> {
 /// Why image data can't become a bitmap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageError {
-    /// Neither PNG nor JPEG.
+    /// Not a PNG, JPEG, BMP, WebP or GIF.
     UnknownFormat,
-    /// A PNG or JPEG that doesn't decode.
+    /// A supported image format that doesn't decode.
     Unreadable,
     /// Empty, or wider or taller than [`MAX_BITMAP_EDGE`].
     BadSize,
@@ -139,7 +140,7 @@ pub enum ImageError {
 impl std::fmt::Display for ImageError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            ImageError::UnknownFormat => "not a PNG or JPEG image",
+            ImageError::UnknownFormat => "not a PNG, JPEG, BMP, WebP or GIF image",
             ImageError::Unreadable => "a damaged or unsupported image",
             ImageError::BadSize => "the image is empty or larger than 8192 px a side",
         })
@@ -148,18 +149,22 @@ impl std::fmt::Display for ImageError {
 
 impl std::error::Error for ImageError {}
 
-/// PNG or JPEG data as PNG: PNG passes through; JPEG is decoded and re-encoded losslessly.
+/// PNG, JPEG, BMP, WebP or GIF data as PNG: PNG passes through; the others are decoded
+/// (first frame only for animated GIF or WebP) and re-encoded losslessly.
 pub fn image_to_png(data: Vec<u8>) -> Result<Vec<u8>, ImageError> {
-    if data.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
-        return Ok(data);
-    }
-    if !data.starts_with(&[0xff, 0xd8, 0xff]) {
-        return Err(ImageError::UnknownFormat);
-    }
+    use craft_image_codecs::{CodecError, Format};
+    let format = match craft_image_codecs::detect(&data) {
+        Some(Format::Png) => return Ok(data),
+        Some(f @ (Format::Jpeg | Format::Bmp | Format::WebP | Format::Gif)) => f,
+        _ => return Err(ImageError::UnknownFormat),
+    };
     let mut opts = craft_image_codecs::DecodeOptions::default();
     opts.limits.max_width = MAX_BITMAP_EDGE;
     opts.limits.max_height = MAX_BITMAP_EDGE;
-    let img = craft_image_codecs::decode_as_with(craft_image_codecs::Format::Jpeg, &data, &opts).map_err(|_| ImageError::Unreadable)?;
+    let img = craft_image_codecs::decode_as_with(format, &data, &opts).map_err(|e| match e {
+        CodecError::LimitExceeded(_) => ImageError::BadSize,
+        _ => ImageError::Unreadable,
+    })?;
     let (w, h) = img.dimensions();
     if w == 0 || h == 0 || w > MAX_BITMAP_EDGE || h > MAX_BITMAP_EDGE {
         return Err(ImageError::BadSize);
@@ -312,7 +317,52 @@ mod tests {
         assert!(Bitmap::from_png(BitmapId(1), "x", b"not a png".to_vec()).is_none());
         // Images in general: PNG passes through, other formats are told apart from damage.
         assert_eq!(Bitmap::from_image(BitmapId(4), "y", png_of(2, 1, &px)).unwrap().pixels().unwrap().rgba, px);
-        assert_eq!(image_to_png(b"GIF89a".to_vec()).err(), Some(ImageError::UnknownFormat));
+        assert_eq!(image_to_png(b"not an image".to_vec()).err(), Some(ImageError::UnknownFormat));
+        assert_eq!(image_to_png(b"GIF89a".to_vec()).err(), Some(ImageError::Unreadable));
         assert_eq!(image_to_png(vec![0xff, 0xd8, 0xff, 0xe0, 0, 1]).err(), Some(ImageError::Unreadable));
+    }
+
+    #[test]
+    fn bmp_webp_and_gif_import_and_truncated_files_fail_cleanly() {
+        use craft_image_codecs::{ChannelLayout, EncodeOptions, Format, Image};
+        let opaque = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255];
+        let with_alpha = [255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 255, 255, 255, 0, 0];
+
+        // 24-bit BMP: RGB pixels survive lossless re-encoding to PNG.
+        let rgb: Vec<u8> = opaque.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
+        let bmp = craft_image_codecs::encode(&Image::from_u8(2, 2, ChannelLayout::Rgb, rgb).unwrap(), Format::Bmp, &EncodeOptions::default()).unwrap();
+        assert!(bmp.starts_with(b"BM"));
+        let b = Bitmap::from_image(BitmapId(10), "tile.bmp", bmp.clone()).unwrap();
+        assert_eq!((b.width, b.height), (2, 2));
+        assert!(b.png.starts_with(b"\x89PNG"));
+        assert_eq!(b.pixels().unwrap().rgba, opaque);
+        assert!(image_to_png(bmp[..14].to_vec()).is_err(), "truncated BMP header fails cleanly");
+        assert!(image_to_png(bmp[..bmp.len() - 4].to_vec()).is_err(), "truncated BMP pixels fail cleanly");
+
+        // Lossless WebP: dimensions, colours and alpha channel survive.
+        let webp_opts = EncodeOptions { webp_lossless: true, ..EncodeOptions::default() };
+        let webp = craft_image_codecs::encode(&Image::from_u8(2, 2, ChannelLayout::Rgba, with_alpha.to_vec()).unwrap(), Format::WebP, &webp_opts).unwrap();
+        assert!(webp.starts_with(b"RIFF") && &webp[8..12] == b"WEBP");
+        let w = Bitmap::from_image(BitmapId(11), "tile.webp", webp.clone()).unwrap();
+        assert_eq!((w.width, w.height), (2, 2));
+        assert!(w.png.starts_with(b"\x89PNG"));
+        assert_eq!(w.pixels().unwrap().rgba, with_alpha);
+        assert!(image_to_png(webp[..16].to_vec()).is_err(), "truncated WebP fails cleanly");
+
+        // GIF: dimensions and palette colours survive; truncated GIF errors cleanly.
+        let gif = craft_image_codecs::encode(&Image::from_u8(2, 2, ChannelLayout::Rgba, opaque.to_vec()).unwrap(), Format::Gif, &EncodeOptions::default()).unwrap();
+        assert!(gif.starts_with(b"GIF8"));
+        let g = Bitmap::from_image(BitmapId(12), "tile.gif", gif.clone()).unwrap();
+        assert_eq!((g.width, g.height), (2, 2));
+        assert!(g.png.starts_with(b"\x89PNG"));
+        let gpx = g.pixels().unwrap();
+        assert!(gpx.at(0, 0)[0] > 0.9 && gpx.at(0, 0)[1] < 0.1 && gpx.at(0, 0)[2] < 0.1, "red: {:?}", gpx.at(0, 0));
+        assert!(gpx.at(1, 0)[1] > 0.9 && gpx.at(1, 0)[0] < 0.1 && gpx.at(1, 0)[2] < 0.1, "green: {:?}", gpx.at(1, 0));
+        assert!(gpx.at(0, 1)[2] > 0.9 && gpx.at(0, 1)[0] < 0.1 && gpx.at(0, 1)[1] < 0.1, "blue: {:?}", gpx.at(0, 1));
+        assert!(gpx.at(1, 1)[0] > 0.9 && gpx.at(1, 1)[1] > 0.9 && gpx.at(1, 1)[2] < 0.1, "yellow: {:?}", gpx.at(1, 1));
+        assert_eq!(image_to_png(gif[..12].to_vec()).err(), Some(ImageError::Unreadable));
+
+        // Formats craft-image-codecs recognizes that AniCraft doesn't import stay UnknownFormat.
+        assert_eq!(image_to_png(b"II*\0\x08\0\0\0".to_vec()).err(), Some(ImageError::UnknownFormat));
     }
 }

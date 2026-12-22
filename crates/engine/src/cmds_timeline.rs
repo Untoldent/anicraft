@@ -461,18 +461,23 @@ pub(crate) fn insert_keyframe_at(layer: &mut Layer, frame: u32, copy: bool) -> R
     };
     match layer.keyframe_index_at(frame) {
         Some(i) => {
-            let Some(k) = layer.keyframe_mut(i) else { return Ok(()) };
+            let Some(k) = layer.keyframes.get(i) else { return Ok(()) };
             let end = k.end();
             let tween = if copy { k.tween.clone() } else { None };
-            // A motion tween split in two keeps moving the same way in both halves.
-            let motion = if copy {
-                k.motion.as_ref().map(|m| {
-                    let base = m.target_index(&k.elements).and_then(|t| k.elements.get(t)).map_or(anicraft_doc::Props([0.0; anicraft_doc::PROPERTIES]), |e| anicraft_doc::Props::of(e));
-                    m.split_at(&base, frame - k.start)
-                })
+            // Build the tail before shortening the original span so a refused split leaves it intact.
+            let motion = if let Some(m) = &k.motion && copy {
+                let base = m.target_index(&k.elements).and_then(|t| k.elements.get(t)).map_or(anicraft_doc::Props([0.0; anicraft_doc::PROPERTIES]), |e| anicraft_doc::Props::of(e));
+                let Some(tail) = m.split_at(&base, frame - k.start) else {
+                    return Err(EngineError::State(format!(
+                        "Splitting this Motion Tween at frame {} would put a Rotation key outside its range. Choose another frame or use Convert to Frame-by-Frame Animation first.",
+                        frame + 1,
+                    )));
+                };
+                Some(tail)
             } else {
                 None
             };
+            let Some(k) = layer.keyframe_mut(i) else { return Ok(()) };
             k.duration = frame - k.start;
             let mut nk = Keyframe::new(frame, end - frame);
             nk.elements = elements.unwrap_or_default();

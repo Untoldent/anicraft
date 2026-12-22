@@ -20,7 +20,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Import to Library…",
             "File/Import",
             None,
-            "{path (.wav, .ogg or .mp3 sound; .png or .jpg image; .svg drawing: a graphic symbol named after the file holding its shapes), name?}",
+            "{path (.wav, .ogg or .mp3 sound; .png, .jpg, .bmp, .webp or .gif image; .svg drawing: a graphic symbol named after the file holding its shapes), name?}",
             true,
             import_to_library as crate::RunFn,
         ),
@@ -115,8 +115,7 @@ pub(crate) fn import_to_library(s: &mut Session, p: &Value) -> Result<Value> {
         let snd = s.doc.sound(id).ok_or_else(|| EngineError::State("the sound vanished".into()))?;
         return Ok(sound_json(snd));
     }
-    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-    if matches!(ext.as_deref(), Some("png" | "jpg" | "jpeg")) {
+    if crate::cmds_file::is_image(&path) {
         if crate::vfs::len(&path)? > crate::cmds_file::MAX_IMPORT_BYTES {
             return Err(EngineError::Format(format!("{} is too large to import", path.display())));
         }
@@ -127,11 +126,12 @@ pub(crate) fn import_to_library(s: &mut Session, p: &Value) -> Result<Value> {
         s.doc.bitmaps.push(Arc::new(bitmap));
         return Ok(json!({"bitmap": id.0, "width": w, "height": h}));
     }
+    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
     if ext.as_deref() == Some("svg") {
         // A drawing becomes a graphic symbol holding its shapes (ADR 0065).
         return crate::cmds_file::import_svg_symbol(s, &path, opt_str(p, "name")?);
     }
-    Err(EngineError::Param("Import to Library reads WAV, Ogg Vorbis and MP3 sounds, PNG and JPEG images, and SVG drawings (as a graphic symbol)".into()))
+    Err(EngineError::Param("Import to Library reads WAV, Ogg Vorbis and MP3 sounds, PNG, JPEG, BMP, WebP and GIF images, and SVG drawings (as a graphic symbol)".into()))
 }
 
 /// Import to Stage with a sound: into the library, and onto a new layer named after the file,

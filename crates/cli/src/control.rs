@@ -91,12 +91,23 @@ pub fn parse_port(s: &str) -> Result<u16, String> {
 }
 
 /// What `control.json` holds.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ControlFile {
     pub port: u16,
     pub token: String,
     pub pid: u32,
     pub version: String,
+}
+
+impl std::fmt::Debug for ControlFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ControlFile")
+            .field("port", &self.port)
+            .field("token", &"<hidden>")
+            .field("pid", &self.pid)
+            .field("version", &self.version)
+            .finish()
+    }
 }
 
 impl ControlFile {
@@ -144,12 +155,23 @@ pub fn read_line<R: BufRead>(r: &mut R, limit: usize) -> Result<Option<String>, 
 }
 
 /// One request off the wire.
-#[derive(Debug, PartialEq)]
+#[derive(PartialEq)]
 pub struct Incoming {
     pub id: Value,
     pub token: Option<String>,
     pub method: String,
     pub params: Value,
+}
+
+impl std::fmt::Debug for Incoming {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Incoming")
+            .field("id", &self.id)
+            .field("token", &self.token.as_ref().map(|_| "<hidden>"))
+            .field("method", &self.method)
+            .field("params", &self.params)
+            .finish()
+    }
 }
 
 /// Reads a request line: a JSON object with a string `method`. Anything else (an HTTP request

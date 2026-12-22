@@ -9,7 +9,7 @@ On a Mac, read **⌘** wherever this chapter says **Ctrl**, and **⌥** for **Al
 
 | Kind | Files | Comes in as |
 |---|---|---|
-| Images | PNG, JPEG | A bitmap in the Library, placed on the stage as a bitmap |
+| Images | PNG, JPEG, BMP, WebP, GIF | A bitmap in the Library, placed on the stage as a bitmap |
 | Drawings | SVG | Editable shapes, groups, gradients, masks and text |
 | Sounds | WAV, Ogg Vorbis, MP3 | A sound in the Library, played from a keyframe |
 | Video | MP4, MOV, WebM, MKV, AVI and whatever else your ffmpeg reads | Frames on a layer, or a reference layer to trace over |
@@ -21,8 +21,8 @@ Anything else is turned away with one line in the status bar that says what AniC
 ### Onto the stage
 
 1. Click the frame where the image should appear.
-2. Choose **File › Import › Import to Stage…** (**Ctrl+R**, **⌘R** on macOS) and pick a PNG
-   or JPEG.
+2. Choose **File › Import › Import to Stage…** (**Ctrl+R**, **⌘R** on macOS) and pick a PNG,
+   JPEG, BMP, WebP or GIF.
 3. The image arrives on a new layer named after the file, centred on the stage and selected.
 
 It goes into the Library at the same time. From here it is ordinary artwork: move, scale,
@@ -30,8 +30,10 @@ rotate, fade, tween and mask it like anything else. It stays smooth at every siz
 and in every export.
 
 Images are stored inside your `.anicraft` document, so you can move the document to another
-computer without the original files. JPEGs are converted to PNG without losing quality, which
-can make the document larger than the JPEG was.
+computer without the original files. JPEG, BMP, WebP and GIF images are converted to PNG
+without losing quality (animated GIF and WebP files keep their first frame; use **Import
+Video…** to bring in an animated GIF's frames), which can make the document larger than the
+original file was.
 
 ### Into the Library only
 

@@ -325,7 +325,10 @@ backwards. Select the frames to reverse; with no frames selected, the whole laye
   hold to move it to the front. This is where AniCraft differs from Animate on purpose.
 * Tweens run the other way, with their eases played backwards, so the motion is the same film
   run in reverse. A selection that cuts a tween part-way grows to the keyframes at its ends.
-* A motion tween is reversed inside its own span: its curves, its path and its pinned anchors.
+* An ordinary motion tween is reversed inside its own span, including its curves, path and
+  pinned anchors. If the range affects a motion tween with explicit path timing or exact affine
+  path evaluation, the whole command is refused. To reverse its artwork, use **Convert to
+  Frame-by-Frame Animation** first, or select frames that leave the tween out.
 * A keyframe moves whole, with its label, sound and frame script.
 
 ### Convert to Frame-by-Frame Animation

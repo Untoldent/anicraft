@@ -200,6 +200,36 @@ fn bending_a_rectangle_side_keeps_its_corners() {
     assert!(raw(&s).iter().all(|e| curves(e) <= 1));
 }
 
+#[test]
+fn bending_a_curve_beside_a_crossing_line_leaves_the_other_side_unchanged() {
+    let mut s = Session::new(anicraft_doc::Document::default());
+    run(&mut s, "draw.object_drawing", json!({"on": false}));
+    let arch = [Vec2::new(0.0, 100.0), Vec2::new(0.0, 0.0), Vec2::new(200.0, 0.0), Vec2::new(200.0, 100.0)];
+    run(&mut s, "draw.path", json!({"d": "M0 100 C0 0 200 0 200 100", "stroke": "#000000", "fill": null}));
+    run(&mut s, "draw.line", json!({"x0": 100, "y0": -20, "x1": 100, "y1": 120, "stroke": "#000000"}));
+    run(&mut s, "edit.deselect", json!({}));
+    let right_cubic = |s: &Session| {
+        raw(s)
+            .into_iter()
+            .filter_map(|e| match &e.kind {
+                ElementKind::Shape(sh) => (0..sh.path.cmds.len())
+                    .filter_map(|i| anicraft_geom::raw::segment_cubic(&sh.path, i).map(|c| anicraft_geom::raw::transform(&c, &e.transform)))
+                    .find(|c| c[0].x.max(c[3].x) > 150.0),
+                _ => None,
+            })
+            .next()
+    };
+    let right_before = right_cubic(&s).expect("right half of the crossed curve");
+    let left_mid = anicraft_geom::walk::cubic_point(&arch, 0.25);
+    let r = run(&mut s, "path.bend_segment", json!({"x": left_mid.x, "y": left_mid.y, "dx": 0, "dy": -25}));
+    let got = Vec2::new(r["x"].as_f64().unwrap_or(0.0) as f32, r["y"].as_f64().unwrap_or(0.0) as f32);
+    assert!(got.distance(left_mid + Vec2::new(0.0, -25.0)) < 0.2, "left side bent: {r}");
+    let right_after = right_cubic(&s).expect("right half still present");
+    let same = (0..4).all(|i| right_before[i].distance(right_after[i]) < 1e-3)
+        || (0..4).all(|i| right_before[i].distance(right_after[3 - i]) < 1e-3);
+    assert!(same, "right half stayed unchanged: {right_before:?} vs {right_after:?}");
+}
+
 // ----- shared points ------------------------------------------------------------------------------
 
 #[test]

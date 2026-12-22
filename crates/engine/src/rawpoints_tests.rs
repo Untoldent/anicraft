@@ -188,6 +188,49 @@ fn dragging_a_smooth_anchors_handle_keeps_the_other_opposite_and_alt_breaks_it()
 }
 
 #[test]
+fn dragging_a_handle_at_a_line_crossing_leaves_the_other_side_unchanged() {
+    // Both a 4-edge X crossing and a 3-edge T junction leave the opposite curve independent (#749).
+    for y0 in [-20.0f32, 25.0] {
+        let mut s = raw_session();
+        run(&mut s, "draw.path", json!({"d": "M0 100 C0 0 200 0 200 100", "stroke": "#000000", "fill": null}));
+        run(&mut s, "draw.line", json!({"x0": 100, "y0": y0, "x1": 100, "y1": 120, "stroke": "#000000"}));
+        run(&mut s, "edit.deselect", json!({}));
+        let cross = Vec2::new(100.0, 25.0);
+        let hs = handles_at(&s, cross);
+        assert_eq!(hs.len(), 2, "both curve halves meet at the crossing (y0={y0}): {hs:?}");
+        assert!(rawgeom::smooth_at(cross, hs[0].at, hs[1].at), "curve halves start tangent across the crossing");
+        let (left, right) = if hs[0].at.x < hs[1].at.x { (hs[0], hs[1]) } else { (hs[1], hs[0]) };
+        let right_before = right.at;
+        run(&mut s, "raw.move_handle", json!({"id": left.id.0, "cmd": left.cmd, "slot": left.slot, "dx": 0, "dy": -30}));
+        let after = handles_at(&s, cross);
+        assert_eq!(after.len(), 2, "{after:?}");
+        assert!(after.iter().any(|h| h.at.distance(left.at + Vec2::new(0.0, -30.0)) < 0.5), "dragged handle moved: {after:?}");
+        assert!(after.iter().any(|h| h.at.distance(right_before) < 1e-3), "other side's handle stayed put (y0={y0}): {after:?} vs {right_before:?}");
+        assert!(!rawgeom::smooth_at(cross, after[0].at, after[1].at), "sides are independent at the crossing");
+    }
+}
+
+#[test]
+fn dragging_a_smooth_handle_on_a_filled_and_stroked_curve_still_couples() {
+    let mut s = raw_session();
+    run(&mut s, "draw.ellipse", json!({"x": 0, "y": 0, "w": 200, "h": 100, "fill": "#ff0000", "stroke": "#000000"}));
+    run(&mut s, "edit.deselect", json!({}));
+    let a = Vec2::new(100.0, 0.0);
+    let hs = handles_at(&s, a);
+    assert_eq!(hs.len(), 2, "{hs:?}");
+    let (h, k) = (hs[0], hs[1]);
+    let len_k = k.at.distance(a);
+    run(&mut s, "raw.move_handle", json!({"id": h.id.0, "cmd": h.cmd, "slot": h.slot, "dx": 0, "dy": -25}));
+    let after = handles_at(&s, a);
+    assert_eq!(after.len(), 2, "{after:?}");
+    let (moved, other) = if after[0].at.distance(h.at + Vec2::new(0.0, -25.0)) < 0.5 { (after[0], after[1]) } else { (after[1], after[0]) };
+    assert!(moved.at.distance(h.at + Vec2::new(0.0, -25.0)) < 0.5, "{after:?}");
+    assert!(other.at.distance(k.at) > 1.0, "opposite handle turned with it: {other:?} vs {k:?}");
+    assert!(rawgeom::smooth_at(a, moved.at, other.at), "{moved:?} {other:?}");
+    assert!((other.at.distance(a) - len_k).abs() < 0.3, "opposite handle kept its length");
+}
+
+#[test]
 fn make_corner_and_make_smooth_on_raw_anchors() {
     let mut s = raw_session();
     s_curve(&mut s);

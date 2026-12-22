@@ -56,7 +56,7 @@ the changelog.
 | P-012 | Small hardening fixes from outside, in batches as they come (the second, of 2026-11-24, is in the changelog): overflow in `Vec2::length` ([#142](https://github.com/storytold/anicraft/issues/142)), alpha kept by `Rgba::to_hex` ([#233](https://github.com/storytold/anicraft/issues/233)), a test for path numbers past `f32` ([#130](https://github.com/storytold/anicraft/issues/130)), private-use language tags ([#486](https://github.com/storytold/anicraft/issues/486)), a test of SVG link sanitising ([#500](https://github.com/storytold/anicraft/issues/500)) | (robustness) | S each | | several |
 | P-009 | Timeline bugs: a click on the playhead acts on every layer ([#195](https://github.com/storytold/anicraft/issues/195), outside PR [#222](https://github.com/storytold/anicraft/issues/222)), several layers selected with Ctrl and Shift ([#512](https://github.com/storytold/anicraft/issues/512)), the layer count over the header icons ([#523](https://github.com/storytold/anicraft/issues/523)), the mask edge drawn in the layer colour ([#429](https://github.com/storytold/anicraft/issues/429)) | Timeline, layers | S each | | timeline |
 | P-058 | A stroke's Join shows where two raw lines meet ([#589](https://github.com/storytold/anicraft/issues/589)): lines drawn one after another with the Line, Pen or Pencil are separate runs, so each ends in its cap and the corner between them is never mitred, bevelled or rounded as one. Outside PR [#620](https://github.com/storytold/anicraft/issues/620) joins the runs when drawing; it needs a bound on its work for each frame, one chain builder shared with shape tweens, and the same joins in every export ([ADR 0136](adr/0136-the-third-issue-batch-what-merged-what-is-held.md)) | Drawing model | M | [#620](https://github.com/storytold/anicraft/issues/620) | render |
-| P-014 | Pen pressure on every desktop: Linux Wayland (outside PR [#320](https://github.com/storytold/anicraft/issues/320)), reports from tablets ([#290](https://github.com/storytold/anicraft/issues/290)) | Tools | M | a tablet to test with | platform |
+| P-014 | Validate shared pen pressure on native hardware; tablet tilt remains open ([#290](https://github.com/storytold/anicraft/issues/290)) | Tools | M | a tablet to test with | platform |
 | P-015 | Verified by hand on real machines: the Mac checklist of [ADR 0062](adr/0062-test-movie-window-and-macos-document-opening.md), a hybrid-GPU laptop, passes with Narrator, VoiceOver and Orca ([ADR 0064](adr/0064-accessibility-second-pass.md)), launcher icons on Fedora ([#348](https://github.com/storytold/anicraft/issues/348)) | Accessibility, platforms | M | the machines; the person | platform |
 | P-016 | The guide tells the truth, what is left: every chapter's "not yet" list was checked against the code on 2026-11-27 and "Coming from Animate" no longer lists shipped features as missing; left is closing the issues the appendix marks delivered (the lead does that) | (docs) | S | | docs |
 
@@ -72,7 +72,7 @@ the changelog.
 | P-021 | Timeline and symbol commands that are missing. Done ([ADR 0140](adr/0140-timeline-and-symbol-commands-and-a-sound-s-in-and-out-points.md)): Reverse Frames ([#527](https://github.com/storytold/anicraft/issues/527): the chosen frames play backwards, not the reference app's result), Distribute to Keyframes, convert a tween to frame-by-frame, a symbol to layers and back ([#517](https://github.com/storytold/anicraft/issues/517)). Left: Distribute to Layers for raw shapes, copy and paste layers, comment and anchor labels, a loop range; a name and type window for Convert Layers to Symbol, and armatures inside a symbol broken apart to layers | Timeline, symbols | M (splits into S) | | timeline |
 | P-022 | **Done** ([ADR 0140](adr/0140-timeline-and-symbol-commands-and-a-sound-s-in-and-out-points.md)). A sound's in and out points: trim handles in Edit Envelope, Split Audio ([#502](https://github.com/storytold/anicraft/issues/502)), read from Animate files (XFL and the legacy format), played by every export. Left: Split Audio on Event sounds (the reference app's is Stream only too), and whether an Animate file's envelope times count from the in point (no file in the corpus has both) | Sound | M | | audio |
 | P-023 | Motion tweens from Animate files come in as motion tweens, with curves, eases and paths ([#659](https://github.com/storytold/anicraft/issues/659)) | Import, tweens | L | the first files in [anicraft-corpus](https://github.com/storytold/anicraft-corpus) (its generator's motion tween cases, run in Animate by the team) | xfl |
-| P-024 | Tools panel: tools grouped under one button with a flyout, a panel that reflows as it widens ([#198](https://github.com/storytold/anicraft/issues/198)), tool keys as the reference app's ([#246](https://github.com/storytold/anicraft/issues/246), [#168](https://github.com/storytold/anicraft/issues/168)) | Workspace | M | | shell |
+| P-024 | Tools panel: related tools share flyouts with remembered faces, and the colour swatches stay available while the tools scroll ([#887](https://github.com/storytold/anicraft/issues/887)). Left: resize the standalone docked rail so its tools reflow ([#885](https://github.com/storytold/anicraft/issues/885), [#198](https://github.com/storytold/anicraft/issues/198)), add toolbar customization, and review remaining shortcut differences ([#168](https://github.com/storytold/anicraft/issues/168)) | Workspace | M | | shell |
 | P-025 | Colour, what is left: swatches whose uses follow a change (the live preview on the artwork while pointing at a swatch is done, [#436](https://github.com/storytold/anicraft/issues/436)) | Colour | M | | shell |
 | P-027 | Effects on a layer and on a keyframe, what is left ([ADR 0141](adr/0141-effects-on-a-layer-and-a-keyframe-and-the-frame-picker.md) did the model, evaluation, commands, Properties, Layer Properties for several layers and every export): reading them from Animate files, which needs a corpus file that has them (none does); a mark on the timeline for a layer or span with effects; a folder's effects on the layers in it; a keyframe's effects as curves in the Motion Editor ([#464](https://github.com/storytold/anicraft/issues/464), [#60](https://github.com/storytold/anicraft/issues/60)) | Layers, filters | M | | doc |
 | P-028 | The Brush feels right: raw pressure-sensitive ink (outside PR [#336](https://github.com/storytold/anicraft/issues/336), [#287](https://github.com/storytold/anicraft/issues/287)); art and pattern brushes, and a brush with a stabiliser ([#631](https://github.com/storytold/anicraft/issues/631)), later | Tools | M | P-003 | stage |
@@ -177,7 +177,7 @@ As of 2026-11-24 (46 open); the rows from [#634](https://github.com/storytold/an
 | [#130](https://github.com/storytold/anicraft/issues/130) | Reject SVG path numbers past `f32` | (done) | **superseded by** | Merged with its commit in the P-012 change (the test). |
 | [#486](https://github.com/storytold/anicraft/issues/486) | Hebrew font, `iw`, right-to-left preparation | (done) | **superseded by** | The rest (private-use tags are not right-to-left) is merged with its commits in the P-012 change; the Hebrew face and `iw` came in with [#496](https://github.com/storytold/anicraft/issues/496). P-034 stays open for laying out right to left. |
 | [#500](https://github.com/storytold/anicraft/issues/500) | A test of SVG link sanitising and re-import | (done) | **superseded by** | Merged with its commits in the P-012 change, without the two lines it only reformatted. It is the one test that linked artwork survives export and re-import. |
-| [#320](https://github.com/storytold/anicraft/issues/320) | Pen pressure on Linux Wayland | P-014 | **planned** | Needs a rebase, platform code kept in `src/platform.rs` with no `unsafe`, the licences of its X11 crates checked, and a test by hand with a tablet. |
+| [#320](https://github.com/storytold/anicraft/issues/320) | Pen pressure on Linux Wayland | P-014 | **superseded by** | [#845](https://github.com/storytold/anicraft/pull/845), which reads the pen through the shared craft-tablet adapter; the PR can close with thanks. What `main` still lacks is a check of pressure and floating panels with a real tablet, kept under P-014. |
 | [#336](https://github.com/storytold/anicraft/issues/336) | Raw pressure-sensitive ink | P-028 | **planned** | After P-003, so a long stroke is bounded first. Needs a rebase and a new ADR number (0096 is taken; ask for one to be reserved). |
 | [#394](https://github.com/storytold/anicraft/issues/394) | Studio theme, canvas turn, Ctrl+Space zoom | P-029, P-046 | **planned, in parts** | Three things in one PR, 75 files. Needs to be split: the view turn and the zoom key each as their own PR (P-029), and the palette as a theme file for [ADR 0117](adr/0117-user-themes-from-a-folder.md) instead of a built-in theme (P-046). |
 | [#9](https://github.com/storytold/anicraft/issues/9) | Animated SVG export | P-036 | **planned** | The approach is the right first slice: one drawing per frame, shown in turn by CSS keyframes, is the only form that is exact for shape tweens, masks and filters, since each frame is what the SVG writer already draws. As written it is not bounded: every frame is a whole copy kept in one string. It needs a limit on frames and bytes that fails with a message before allocating, held frames drawn once and shared, writing through `engine::vfs` with a row in `access::PATH_PARAMS`, a place in Publish Settings beside the SVG sequence ([#504](https://github.com/storytold/anicraft/issues/504)), and a check in a browser. It is 1,400 commits behind and conflicts with `main`, so its commits are cherry-picked in the P-036 change, not merged here. |
@@ -396,6 +396,44 @@ same facts feature by feature, see [`parity.md`](parity.md).
 Streaming WAV headers and PCM sample blocks now delegate to `craft_audio::wav_stream`;
 AniCraft retains mixing, frame-range limits, temporary-file cleanup and VFS writes.
 This integration depends on craft-libs #1962 and still requires hosted parity validation.
+
+The experimental [Array panel](array-panel-design.md) previews Linear, Grid, and Radial arrays of
+one symbol instance, with a neutral track for Transform and Colour Effect stops. Array mode stays active
+when its dock tab is hidden or closed. Spatial Array commits the preview in one undo step and
+resets the next Array to defaults at its source symbol. Linear Arrays can also commit one
+Symbol instance to native Classic Tween or Hold Keyframes, beginning at the playhead.
+Circle Arrays can commit one native Motion Tween with an editable Bézier path, eased path timing, and animated property stops.
+Spiral Arrays can commit one editable Motion Tween with multiple signed turns and eased angular timing.
+Arbitrary Path conversion remains planned. Cancel, Escape and None retain the unfinished
+configuration while the original instance stays selected. Spatial Array can give each
+instance its own Symbol definition and timeline in the same undo step. The selected-stop card has draggable
+scales and multi-turn rotation in Transform, and Alpha, Brightness, Tint and Advanced channels
+in Colour Effect. The default stops start with the source instance's values. An inserted stop
+copies the prior stop's entire snapshot, including its outbound ease.
+Radial Arrays offer Circle and Spiral buttons. Grid Arrays have a rectangular gizmo, linked or
+independent row and column counts and spacing, and optional artwork mirroring when an axis
+reverses. Grid Property Distribution samples stops across columns, down rows, or in row-major
+order. Stagger supports independent signed row and column offsets with repeating or accumulating placement. Filter cards start collapsed in each Array session.
+Filter stops support all seven families, including signed Adjust Color values. Both gradient filters
+interpolate corresponding ramp positions with a fixed source stop count, order, and transparent pin.
+Quality, Type, and switches hold at the authored stops. Copies preserve the source filter stack and
+on/off states.
+An active Array session has its own undo and redo for geometry and stop edits, coalesced by gesture.
+The Easing section offers global and independent outbound presets for distribution, transform,
+colour and continuous filter parameters. Quit resolves an active Array before asking about unsaved documents.
+Linear arrays have draggable Start and End circles and a movable connecting line. Coordinates,
+direction, length and spacing are editable in the panel. All modes display white instance markers with
+the handles toggle on. Dim Stage foregrounds the preview over dimmed artwork. Geometry-only
+Linear edits reuse the instances and eligible stage tiles. Auto can reposition warmed Blur images
+during eligible Linear stage drags, then draws exact tiles when the pointer pauses or is released.
+Radial distribution supports an explicit
+Closed Loop and open arcs with a signed sweep, spiral offset and two-axis centre drift. Its stage
+controller has Centre, Start, End and Drift handles, a draggable drift bar and a curved guide.
+
+**Future session recovery.** Recovery copies can restore unsaved committed edits after a graphics
+failure. An active Array draft and its session Undo/Redo history are lost. Restore the draft and
+both history branches with the original source in the recovered document. See
+[Array graphics recovery](array-panel-design.md#graphics-backend-restart).
 
 | Dimension | Status |
 |---|---|

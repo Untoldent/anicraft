@@ -24,3 +24,4 @@ has to renumber because another PR merged first.
 |---|---|---|
 | 0037 | #38 (outside contribution) | Interface languages |
 | 0135 | Pending | Restart after confirmed GPU device loss |
+| 0144 | #660 | Array previews, committed artwork and timeline animation |

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use super::*;
 use crate::{Element, ElementId, Keyframe, Layer, LayerId, LayerKind, Scene, Symbol};
@@ -264,6 +263,9 @@ fn a_movie_clip_plays_its_sounds_on_a_loop_from_when_it_appeared() {
     // A 3-frame clip held by two keyframes in a row (same instance): it carries on across them.
     let d = nested(SymbolKind::MovieClip, 3, &[(0, 1, ev.clone())], &[(1, 4, LoopMode::Loop, 0, 90), (5, 3, LoopMode::Loop, 0, 90)], 100);
     assert_eq!(spans(&voices(&d, 8000)).iter().map(|s| s.1).collect::<Vec<_>>(), vec![1000, 4000, 7000]);
+    // The clip frame it reaches at the second keyframe is entered, so its sound starts (#711).
+    let d = nested(SymbolKind::MovieClip, 6, &[(0, 3, None), (3, 1, ev.clone())], &[(0, 3, LoopMode::Loop, 0, 90), (3, 3, LoopMode::Loop, 0, 90)], 100);
+    assert_eq!(spans(&voices(&d, 8000)).iter().map(|s| s.1).collect::<Vec<_>>(), vec![3000]);
     // A different instance on the second keyframe starts again.
     let d = nested(SymbolKind::MovieClip, 3, &[(0, 1, ev)], &[(1, 4, LoopMode::Loop, 0, 90), (5, 3, LoopMode::Loop, 0, 91)], 100);
     assert_eq!(spans(&voices(&d, 8000)).iter().map(|s| s.1).collect::<Vec<_>>(), vec![1000, 4000, 5000]);
@@ -273,6 +275,91 @@ fn a_movie_clip_plays_its_sounds_on_a_loop_from_when_it_appeared() {
     assert_eq!(spans(&v), vec![(VoiceKind::Stream, 1000, 4000), (VoiceKind::Stream, 4000, 8000)]);
     let out = heard(&v, 8000);
     assert!((1000..8000).all(|i| out[i].0 == (i - 1000) as f32 / 1000.0));
+}
+
+/// A movie clip carried across main-timeline keyframes `0..3` and `3..6` (same instance)
+/// whose timeline shows a nested graphic over `graphic_at` with `loop_mode` and `first_frame`.
+fn carried_clip_with_graphic(graphic_len: u32, graphic_keys: &[(u32, u32, Option<FrameSound>)], graphic_at: (u32, u32), loop_mode: LoopMode, first_frame: u32) -> Document {
+    let mut d = Document::default();
+    d.stage.fps = 8.0;
+    let mut gl = Layer::new(LayerId(20), "graphic");
+    gl.keyframes = keys(graphic_keys);
+    let mut gpad = Layer::new(LayerId(21), "gpad");
+    gpad.keyframes = vec![Arc::new(Keyframe::new(0, graphic_len))];
+    d.library.push(Arc::new(Symbol {
+        linkage: None,
+        scale_grid_kept: None,
+        scale_grid: None,
+        id: SymbolId(51),
+        name: "G".into(),
+        kind: SymbolKind::Graphic,
+        timeline: Timeline { layers: vec![Arc::new(gl), Arc::new(gpad)] },
+    }));
+    let mut ml = Layer::new(LayerId(10), "clip");
+    let mut mk = Keyframe::new(graphic_at.0, graphic_at.1);
+    mk.elements.push(Arc::new(Element {
+        id: ElementId(91),
+        name: String::new(),
+        transform: Default::default(),
+        color: Default::default(),
+        kind: ElementKind::Symbol { symbol: SymbolId(51), loop_mode, first_frame, blend: Default::default(), filters: Vec::new(), events: Vec::new(), pivot: None },
+    }));
+    ml.keyframes = vec![Arc::new(mk)];
+    let mut mpad = Layer::new(LayerId(11), "mpad");
+    mpad.keyframes = vec![Arc::new(Keyframe::new(0, 6))];
+    d.library.push(Arc::new(Symbol {
+        linkage: None,
+        scale_grid_kept: None,
+        scale_grid: None,
+        id: SymbolId(50),
+        name: "M".into(),
+        kind: SymbolKind::MovieClip,
+        timeline: Timeline { layers: vec![Arc::new(ml), Arc::new(mpad)] },
+    }));
+    let mut ol = Layer::new(LayerId(1), "outer");
+    ol.keyframes = [(0, 3), (3, 3)]
+        .into_iter()
+        .map(|(s, n)| {
+            let mut k = Keyframe::new(s, n);
+            k.elements.push(Arc::new(Element {
+                id: ElementId(90),
+                name: String::new(),
+                transform: Default::default(),
+                color: Default::default(),
+                kind: ElementKind::Symbol { symbol: SymbolId(50), loop_mode: LoopMode::Loop, first_frame: 0, blend: Default::default(), filters: Vec::new(), events: Vec::new(), pivot: None },
+            }));
+            Arc::new(k)
+        })
+        .collect();
+    d.timeline_mut(0).layers = vec![Arc::new(ol)];
+    d.sounds = vec![Arc::new(ramp_sound(7, 100))];
+    d
+}
+
+#[test]
+fn a_carried_movie_clip_does_not_reenter_a_finished_play_once_graphic_at_a_split() {
+    let ev = with(SoundSync::Event, 1, false);
+    // Two-frame PlayOnce graphic reaches its last frame at output 1000 and then holds it;
+    // the parent keyframe split at frame 3 must not re-enter that held frame.
+    let d = carried_clip_with_graphic(2, &[(0, 1, None), (1, 1, ev.clone())], (0, 6), LoopMode::PlayOnce, 0);
+    assert_eq!(spans(&voices(&d, 8000)).iter().map(|s| s.1).collect::<Vec<_>>(), vec![1000]);
+    // A PlayOnce graphic that reaches its last frame right at the split still enters it once.
+    let d = carried_clip_with_graphic(4, &[(0, 3, None), (3, 1, ev)], (0, 6), LoopMode::PlayOnce, 0);
+    assert_eq!(spans(&voices(&d, 8000)).iter().map(|s| s.1).collect::<Vec<_>>(), vec![3000]);
+    // A stream on the finished PlayOnce graphic's held last frame does not play again at the split.
+    let d = carried_clip_with_graphic(2, &[(0, 1, None), (1, 1, with(SoundSync::Stream, 1, false))], (0, 6), LoopMode::PlayOnce, 0);
+    assert_eq!(spans(&voices(&d, 8000)), vec![(VoiceKind::Stream, 1000, 1100)]);
+}
+
+#[test]
+fn a_carried_movie_clip_does_not_reenter_a_single_frame_graphic_at_a_split() {
+    let ev = with(SoundSync::Event, 1, false);
+    // Held SingleFrame graphic enters its frame once at output 0, not again at the split at 3000.
+    let d = carried_clip_with_graphic(2, &[(0, 1, ev.clone()), (1, 1, None)], (0, 6), LoopMode::SingleFrame, 0);
+    assert_eq!(spans(&voices(&d, 8000)).iter().map(|s| s.1).collect::<Vec<_>>(), vec![0]);
+    // A SingleFrame graphic whose keyframe begins at the split enters its held frame there.
+    let d = carried_clip_with_graphic(2, &[(0, 1, ev), (1, 1, None)], (3, 3), LoopMode::SingleFrame, 0);
+    assert_eq!(spans(&voices(&d, 8000)).iter().map(|s| s.1).collect::<Vec<_>>(), vec![3000]);
 }
 
 #[test]

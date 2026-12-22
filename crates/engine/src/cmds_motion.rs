@@ -486,6 +486,7 @@ fn clear_path(s: &mut Session, p: &Value) -> Result<Value> {
     // Orient to path has nothing left to turn with, and pins nothing to pin. Their keys stay:
     // the straight path runs through them.
     m.orient = false;
+    m.clear_path_timing();
     m.pins.clear();
     Ok(json!({"cleared": true}))
 }
@@ -860,6 +861,18 @@ fn remove_key(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"removed": removed, "frame": start + offset, "unpinned": pin.map(|q| q.anchor)}))
 }
 
+/// Reject the whole request before writing any keys if it includes an explicitly timed
+/// position segment. Both the Motion Editor and the custom Ease Editor edit these keys.
+pub(crate) fn check_position_ease(m: &MotionTween, elements: &[Arc<Element>], offset: u32, includes: impl Fn(Property) -> bool) -> Result<()> {
+    if [Property::X, Property::Y].into_iter().any(|p| includes(p) && m.track(p).is_some_and(|t| t.segment_at(offset).is_some()))
+        && let Some(target) = m.target_index(elements).and_then(|i| elements.get(i))
+        && m.position_uses_explicit_path_timing(&Props::of(target), offset)
+    {
+        return Err(EngineError::State("This position segment uses explicit path timing. Choose another property or a position segment on an untimed extension.".into()));
+    }
+    Ok(())
+}
+
 fn set_ease(s: &mut Session, p: &Value) -> Result<Value> {
     let easing = opt_easing_in(s, p, "easing")?.ok_or_else(|| EngineError::Param("param 'easing' is required".into()))?;
     let only = properties(p)?;
@@ -872,9 +885,11 @@ fn set_ease(s: &mut Session, p: &Value) -> Result<Value> {
     {
         return Err(EngineError::State(format!("{} is stepped: a key holds until the next one, so it takes no ease", one.key())));
     }
+    let includes = |p: Property| !p.is_stepped() && only.as_ref().is_none_or(|o| o.contains(&p));
+    check_position_ease(m, &kf.elements, offset, includes)?;
     let mut set = Vec::new();
     // Stepped tracks hold their keys: an ease would do nothing, so they keep none (ADR 0099).
-    for t in m.tracks.iter_mut().filter(|t| !t.property.is_stepped() && only.as_ref().is_none_or(|o| o.contains(&t.property))) {
+    for t in m.tracks.iter_mut().filter(|t| includes(t.property)) {
         if let Some(k) = t.segment_at(offset).and_then(|i| t.keys.get_mut(i)) {
             k.ease = easing.clone();
             set.push(t.property.key());

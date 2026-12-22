@@ -355,3 +355,11 @@ fn a_silent_connection_is_closed_and_a_known_one_may_idle() {
     std::thread::sleep(Duration::from_millis(400));
     assert_eq!(send(&mut known, &hello)["ok"], true, "a client that sent the token is not timed out");
 }
+
+#[test]
+fn debug_output_hides_the_token() {
+    let c = ControlFile { port: 1, token: "s3cret-token".into(), pid: 1, version: String::new() };
+    assert!(!format!("{c:?}").contains("s3cret-token"));
+    let i = parse_request(r#"{"id":1,"token":"s3cret-token","method":"hello"}"#).unwrap();
+    assert!(!format!("{i:?}").contains("s3cret-token"));
+}

@@ -270,7 +270,7 @@ To add files to the Library without putting them on the stage:
 
 The Library takes:
 
-* **images**: PNG and JPEG;
+* **images**: PNG, JPEG, BMP, WebP and GIF;
 * **sounds**: WAV, Ogg Vorbis and MP3;
 * **SVG drawings**, which become one graphic symbol named after the file.
 

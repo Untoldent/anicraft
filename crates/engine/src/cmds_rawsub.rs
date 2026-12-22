@@ -400,9 +400,10 @@ fn subselect_rect(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ----- handles -----------------------------------------------------------------------------------
 
-/// The other curve at the anchor of handle `slot` of `old` (stage space) when the anchor is smooth
-/// there: the one edge leaving it whose handle lies opposite this one ([`rawgeom::smooth_at`]), in
-/// any raw shape on the layer (or in `el` alone, a drawing object). Oriented from the anchor.
+/// The other curve at the anchor of handle `slot` of `old` (stage space) when the anchor is a
+/// smooth two-edge point: the other edge leaving it whose handle lies opposite this one
+/// ([`rawgeom::smooth_at`]), in any raw shape on the layer (or in `el` alone, a drawing object).
+/// Oriented from the anchor.
 pub(crate) fn opposite_handle(els: &[Arc<Element>], el: &Element, raw: bool, old: &Cubic, slot: usize) -> Option<rawgeom::Seg> {
     let (a, h) = if slot == 1 { (old[0], old[1]) } else { (old[3], old[2]) };
     let dragged = rawgeom::Seg { c: if slot == 1 { *old } else { [old[3], old[2], old[1], old[0]] }, line: false };
@@ -420,10 +421,13 @@ pub(crate) fn opposite_handle(els: &[Arc<Element>], el: &Element, raw: bool, old
         subs = from(el);
     }
     let edges = rawgeom::distinct_edges(rawgeom::edges_at(&subs, a, tol), tol);
-    let mut found = edges.into_iter().filter(|f| !rawgeom::same_edge(f, &dragged, tol) && !f.line && rawgeom::smooth_at(a, h, f.c[1]));
-    let f = found.next()?;
-    // Two candidates: a junction, not a smooth pair.
-    found.next().is_none().then_some(f)
+    // Only a two-edge anchor can be a smooth pair; a junction keeps each edge's handle independent.
+    // The dragged edge must be one of the two: a handle on an edge that `subpaths` truncated would
+    // otherwise take another edge as its partner, or miss the junction.
+    if edges.len() != 2 || !edges.iter().any(|f| rawgeom::same_edge(f, &dragged, tol)) {
+        return None;
+    }
+    edges.into_iter().find(|f| !rawgeom::same_edge(f, &dragged, tol) && !f.line && rawgeom::smooth_at(a, h, f.c[1]))
 }
 
 fn move_handle(s: &mut Session, p: &Value) -> Result<Value> {

@@ -104,6 +104,11 @@ pub(crate) fn merge_in(s: &mut Session, new: Vec<Element>) -> Result<Vec<Element
 
 /// `merge_in`, with the new shapes placed by `order` among the ones they touch.
 pub(crate) fn merge_in_order(s: &mut Session, new: Vec<Element>, order: Order) -> Result<Vec<ElementId>> {
+    merge_in_order_with_status(s, new, order).map(|(ids, _)| ids)
+}
+
+/// Also reports whether the returned pieces are merged shapes, rather than standalone objects.
+pub(crate) fn merge_in_order_with_status(s: &mut Session, new: Vec<Element>, order: Order) -> Result<(Vec<ElementId>, bool)> {
     // Anything that can't merge goes on whole.
     let (new, whole): (Vec<Element>, Vec<Element>) = new.into_iter().partition(|e| mergeable(e).is_some());
     let mut kept: Vec<ElementId> = whole.iter().map(|e| e.id).collect();
@@ -137,11 +142,12 @@ pub(crate) fn merge_in_order(s: &mut Session, new: Vec<Element>, order: Order) -
             })
             .collect();
         add_whole(s.editable_keyframe()?, objects, order);
-        return Ok(kept);
+        return Ok((kept, false));
     };
     replace(s, &touching, out, order == Order::Behind)?;
+    let merged = kept.is_empty() && !picked.is_empty();
     kept.extend(picked);
-    Ok(kept)
+    Ok((kept, merged))
 }
 
 /// One entry of a merge, bottom to top.
@@ -428,7 +434,13 @@ const PROBE: u32 = u32::MAX - 1;
 /// The empty area around `at` that the raw strokes and fills of `els` close off, as Animate's
 /// Paint Bucket fills it: exactly up to the lines and fill edges, holes and all. `None` when the
 /// raw shapes leave it open (it reaches past them), when `at` is on a fill, or when there is too
-/// much to merge at once.
+/// much to merge at once. The bucket can still try its raster fallback.
+pub(crate) fn enclosed_area(els: &[Arc<Element>], at: Vec2) -> Option<Path> {
+    try_enclosed_area(els, at).flatten()
+}
+
+/// Paint Inside needs a confirmed open area (`Some(None)`) to paint behind.
+/// An outer `None` means the probe could not classify the starting point.
 ///
 /// A fill under everything (the probe) is merged with the raw shapes: what remains of it are the
 /// empty areas, divided by every line and fill edge, and the one under `at` is the answer unless
@@ -436,11 +448,11 @@ const PROBE: u32 = u32::MAX - 1;
 /// shapes that reach into it, and grows while the area reaches its border, so a fill costs what
 /// is near it rather than the whole drawing (shapes wholly outside a window cannot touch an area
 /// inside it).
-pub(crate) fn enclosed_area(els: &[Arc<Element>], at: Vec2) -> Option<Path> {
+pub(crate) fn try_enclosed_area(els: &[Arc<Element>], at: Vec2) -> Option<Option<Path>> {
     let raw: Vec<(&Element, &Shape, Rect)> = els.iter().filter_map(|e| mergeable(e).map(|sh| (e.as_ref(), sh, reach(sh, &e.transform)))).collect();
     let area = raw.iter().fold(Rect::EMPTY, |r, (_, _, b)| r.union(b));
     if area.is_empty() || !area.contains(at) {
-        return None;
+        return Some(None);
     }
     let all = area.inflate(8.0);
     let mut half = 64.0f32;
@@ -450,8 +462,8 @@ pub(crate) fn enclosed_area(els: &[Arc<Element>], at: Vec2) -> Option<Path> {
         let outer = if last { all } else { window };
         let near: Vec<&(&Element, &Shape, Rect)> = raw.iter().filter(|(_, _, b)| !b.intersect(&outer).is_empty()).collect();
         match probe(&near, &outer, at)? {
-            Some(path) => return Some(path),
-            None if last => return None,
+            Some(path) => return Some(Some(path)),
+            None if last => return Some(None),
             // It reaches the window's border: look wider.
             None => half *= 4.0,
         }
@@ -605,7 +617,25 @@ fn select_connected(s: &mut Session, p: &Value) -> Result<Value> {
         s.layer = layer;
         s.selection.clear();
     }
-    let els = s.visible_elements();
+    let picked = s.connected_pieces(layer, hit);
+    if !add {
+        s.selection.clear();
+    }
+    s.selection.extend_on(s.layer, picked);
+    Ok(json!({"selected": s.selection.id_list()}))
+}
+
+impl Session {
+    /// What a double-click on element `hit` of `layer` selects (`element.select_connected`):
+    /// `hit` first, then, for a raw fill, the strokes along its edge or inside it, and for a
+    /// raw stroke, every stroke joined to it end to end. Anything else is `hit` alone.
+    pub fn connected_pieces(&self, layer: anicraft_doc::LayerId, hit: ElementId) -> Vec<ElementId> {
+        connected(self, layer, hit)
+    }
+}
+
+fn connected(s: &Session, layer: anicraft_doc::LayerId, hit: ElementId) -> Vec<ElementId> {
+    let els = s.elements_on(layer);
     let raw: Vec<(&Element, &Shape)> = els.iter().filter_map(|e| mergeable(e).map(|sh| (e.as_ref(), sh))).collect();
     let mut picked = vec![hit];
     if let Some((e, sh)) = raw.iter().find(|(e, _)| e.id == hit) {
@@ -634,9 +664,5 @@ fn select_connected(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
-    if !add {
-        s.selection.clear();
-    }
-    s.selection.extend_on(s.layer, picked);
-    Ok(json!({"selected": s.selection.id_list()}))
+    picked
 }

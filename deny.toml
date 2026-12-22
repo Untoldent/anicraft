@@ -21,6 +21,7 @@ allow = [
     "BSL-1.0",
     "Unicode-3.0",
     "Unlicense",
+    "CC0-1.0",
 ]
 confidence-threshold = 0.93
 
@@ -134,7 +135,7 @@ unknown-git = "deny"
 # Cargo.toml's [patch.crates-io].
 # craft-ai-integrations: the ArtCraft Launcher's app list, read by craft-control's agents code.
 # vectorcraft: the geometry crates craft-svg builds on (craft-libs pins them by rev).
-allow-git = ["https://github.com/storytold/craft-libs", "https://github.com/storytold/craft-ai-integrations", "https://github.com/storytold/vectorcraft.git", "https://github.com/storytold/egui.git", "https://github.com/storytold/winit.git"]
+allow-git = ["https://github.com/storytold/cpal", "https://github.com/storytold/craft-libs", "https://github.com/storytold/craft-ai-integrations", "https://github.com/storytold/vectorcraft.git", "https://github.com/storytold/egui.git", "https://github.com/storytold/winit.git"]
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 
 [advisories]

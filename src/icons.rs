@@ -18,6 +18,8 @@ pub enum Icon {
     Subselect,
     Lasso,
     PolygonLasso,
+    LassoFill,
+    PolygonLassoFill,
     MagicWand,
     RectPrimitive,
     OvalPrimitive,
@@ -89,6 +91,9 @@ pub enum Icon {
     InsertKeyframe,
     InsertBlankKeyframe,
     ClipStage,
+    ArrayHandles,
+    Spiral,
+    Flip,
     Plus,
     Trash,
     Copy,
@@ -105,10 +110,12 @@ pub enum Icon {
 
 impl Icon {
     #[cfg(test)]
-    pub const ALL: [Icon; 87] = [
+    pub const ALL: [Icon; 92] = [
         Icon::PanelFramePicker,
         Icon::Lasso,
         Icon::PolygonLasso,
+        Icon::LassoFill,
+        Icon::PolygonLassoFill,
         Icon::MagicWand,
         Icon::RectPrimitive,
         Icon::OvalPrimitive,
@@ -125,6 +132,9 @@ impl Icon {
         Icon::Copy,
         Icon::Ellipsis,
         Icon::ClipStage,
+        Icon::ArrayHandles,
+        Icon::Spiral,
+        Icon::Flip,
         Icon::InsertFrame,
         Icon::InsertKeyframe,
         Icon::InsertBlankKeyframe,
@@ -212,6 +222,12 @@ impl Icon {
             // A straight-sided loop with its corners marked, and a wand with sparks: the Lasso's
             // other two modes (drawn by DadStay, outside PR #619, on Lucide's grid).
             Icon::PolygonLasso => ("anicraft-poly-lasso", false),
+            // The Lasso's freehand loop with a drop inside it: Lasso Fill (AniCraft original, on
+            // the Lasso's grid and stroke, so the two read as a family).
+            Icon::LassoFill => ("anicraft-lasso-fill", false),
+            // The Polygon's straight-sided loop with its corners and a drop inside: Polygon Fill
+            // (AniCraft original, on the Polygon's grid and stroke).
+            Icon::PolygonLassoFill => ("anicraft-poly-lasso-fill", false),
             Icon::MagicWand => ("anicraft-magic-wand", false),
             // A rectangle with one corner rounded and its handle; an oval with a quarter cut
             // out and its handle: shapes whose options stay editable (AniCraft originals).
@@ -328,6 +344,9 @@ impl Icon {
             Icon::PanelHistory => ("anicraft-panel-history", false),
             Icon::PanelOutput => ("anicraft-panel-output", false),
             Icon::PanelActions => ("anicraft-panel-actions", false),
+            Icon::ArrayHandles => ("anicraft-array-handles", false),
+            Icon::Spiral => ("anicraft-spiral", false),
+            Icon::Flip => ("anicraft-flip-x", false),
             // The Frame Picker: a strip of frames, one ticked.
             Icon::PanelFramePicker => ("anicraft-panel-frame-picker", false),
         }
@@ -335,6 +354,9 @@ impl Icon {
 }
 
 static FILES: &[(&str, &str)] = &[
+    ("anicraft-array-handles", include_str!("../assets/icons/anicraft-array-handles.svg")),
+    ("anicraft-spiral", include_str!("../assets/icons/anicraft-spiral.svg")),
+    ("anicraft-flip-x", include_str!("../assets/icons/anicraft-flip-x.svg")),
     ("mouse-pointer-2", include_str!("../assets/icons/mouse-pointer-2.svg")),
     ("navigation", include_str!("../assets/icons/navigation.svg")),
     ("scaling", include_str!("../assets/icons/scaling.svg")),
@@ -384,6 +406,8 @@ static FILES: &[(&str, &str)] = &[
     ("anicraft-mask", include_str!("../assets/icons/anicraft-mask.svg")),
     ("anicraft-lasso", include_str!("../assets/icons/anicraft-lasso.svg")),
     ("anicraft-poly-lasso", include_str!("../assets/icons/anicraft-poly-lasso.svg")),
+    ("anicraft-lasso-fill", include_str!("../assets/icons/anicraft-lasso-fill.svg")),
+    ("anicraft-poly-lasso-fill", include_str!("../assets/icons/anicraft-poly-lasso-fill.svg")),
     ("anicraft-magic-wand", include_str!("../assets/icons/anicraft-magic-wand.svg")),
     ("anicraft-rect-primitive", include_str!("../assets/icons/anicraft-rect-primitive.svg")),
     ("anicraft-oval-primitive", include_str!("../assets/icons/anicraft-oval-primitive.svg")),

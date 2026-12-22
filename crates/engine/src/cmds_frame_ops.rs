@@ -34,7 +34,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Reverse Frames",
             "Modify/Timeline",
             None,
-            "{layer? | layers?: [..], frame?, count?} (default: each layer whole) → {reversed (keyframes), from, to}: the frames play backwards, frame for frame; tweens run the other way with their eases played backwards, motion tweens inside their own spans. A range that cuts a tween part-way grows to that tween's keyframes; frames after the range that held its last keyframe hold what is last now",
+            "{layer? | layers?: [..], frame?, count?} (default: each layer whole) → {reversed (keyframes), from, to}: the frames play backwards, frame for frame; tweens run the other way with their eases played backwards, ordinary motion tweens inside their own spans. A range that cuts a tween part-way grows to that tween's keyframes; frames after the range that held its last keyframe hold what is last now. A range that affects a motion tween with explicit path timing or exact affine path evaluation is refused",
             true,
             reverse_frames as crate::RunFn,
         ),
@@ -124,10 +124,15 @@ fn still(src: &Keyframe, start: u32, len: u32, carry: &mut bool) -> Keyframe {
     k
 }
 
-/// Reverses frames `from..=to` of `layer` (see the module notes). The keyframes reversed and
-/// the range it covered after growing to whole tweens; `None` when there is nothing to
-/// reverse there (fewer than two keyframes' frames, and no motion tween).
-fn reverse_layer(layer: &mut Layer, from: u32, to: u32) -> Option<(usize, u32, u32)> {
+struct ReverseRange {
+    from: u32,
+    to: u32,
+    first: usize,
+    last: usize,
+}
+
+/// The effective range after growing to whole tweens.
+fn reverse_range(layer: &Layer, from: u32, to: u32) -> Option<ReverseRange> {
     let (mut from, mut to) = (from, to.min(layer.end_frame().checked_sub(1)?));
     if from > to {
         return None;
@@ -146,6 +151,12 @@ fn reverse_layer(layer: &mut Layer, from: u32, to: u32) -> Option<(usize, u32, u
         to = k.end();
     }
     let (first, last) = (layer.keyframe_index_at(from)?, layer.keyframe_index_at(to)?);
+    Some(ReverseRange { from, to, first, last })
+}
+
+/// Reverses the preflighted range. Returns the number of keyframes reversed, or `None`
+/// when there is nothing to reverse there.
+fn reverse_layer(layer: &mut Layer, ReverseRange { from, to, first, last }: ReverseRange) -> Option<usize> {
     let runs: Vec<Run> = (first..=last)
         .filter_map(|i| {
             let k = layer.keyframes.get(i)?;
@@ -194,7 +205,7 @@ fn reverse_layer(layer: &mut Layer, from: u32, to: u32) -> Option<(usize, u32, u
                     if let Some(i) = m.target_index(&k.elements)
                         && let Some(slot) = k.elements.get_mut(i)
                     {
-                        let (shown, back) = m.reversed(slot, len - 1);
+                        let (shown, back) = m.reversed(slot, len - 1)?;
                         *slot = Arc::new(shown);
                         k.motion = Some(back);
                     }
@@ -250,16 +261,26 @@ fn reverse_layer(layer: &mut Layer, from: u32, to: u32) -> Option<(usize, u32, u
     layer.keyframes.extend(out.into_iter().map(Arc::new));
     layer.keyframes.sort_by_key(|k| k.start);
     layer.normalize();
-    Some((n, from, to))
+    Some(n)
 }
 
 /// Reverse Frames (#527).
 fn reverse_frames(s: &mut Session, p: &Value) -> Result<Value> {
-    let (mut reversed, mut lo, mut hi) = (0, u32::MAX, 0);
+    let mut ranges = Vec::new();
     for id in target_layers(s, p)? {
         let Some(layer) = s.timeline().layer(id) else { continue };
-        let Some((from, to)) = range_on(s, p, layer)? else { continue };
-        if let Some((n, from, to)) = reverse_layer(s.layer_mut(Some(id))?, from, to) {
+        let Some(range) = range_on(s, p, layer)?.and_then(|(from, to)| reverse_range(layer, from, to)) else { continue };
+        if layer.keyframes.iter().skip(range.first).take(range.last - range.first + 1)
+            .any(|k| k.motion.as_ref().is_some_and(anicraft_doc::MotionTween::has_extended_path_options))
+        {
+            return Err(EngineError::State("Reverse Frames can't reverse a Motion Tween with explicit path timing or an exact affine path. Select frames that don't touch that tween, or use Convert to Frame-by-Frame Animation first.".into()));
+        }
+        ranges.push((id, range));
+    }
+    let (mut reversed, mut lo, mut hi) = (0, u32::MAX, 0);
+    for (id, range) in ranges {
+        let (from, to) = (range.from, range.to);
+        if let Some(n) = reverse_layer(s.layer_mut(Some(id))?, range) {
             reversed += n;
             (lo, hi) = (lo.min(from), hi.max(to));
         }

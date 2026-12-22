@@ -33,6 +33,8 @@ mod brushtool;
 mod build_flavor;
 mod colour;
 mod colour_panel;
+mod array_gizmo;
+mod array_panel;
 mod envelope;
 mod find_panel;
 mod font_fallback;
@@ -89,6 +91,7 @@ mod macros_ui_tests;
 mod macros_ui;
 mod plugins_ui;
 mod prefs;
+mod tool_flyouts;
 #[cfg(not(target_arch = "wasm32"))]
 mod process_identity;
 #[cfg(not(target_arch = "wasm32"))]
@@ -299,8 +302,9 @@ fn run(attempt: startup::Attempt, files: &[PathBuf], options: WindowOptions, reo
             if let Some(port) = options.control {
                 remote::start(&mut a, &cc.egui_ctx, port);
             } else if agents_allowed_here {
-                // Otherwise agents reach the window while the ArtCraft Launcher's switch names
-                // AniCraft (src/agents.rs); `--control` manages the connection itself, as before.
+                // Otherwise agents reach the window while the person lets them ("Let AI agents
+                // use this window", or the launcher's switch with the AI-MCP flag; src/agents.rs);
+                // `--control` manages the connection itself, as before.
                 remote::start_agents(&mut a, &cc.egui_ctx);
             }
             let view = if reopening { options.reopen_view(!a.recovery.found.is_empty()) } else { options.open.as_deref() };
@@ -426,7 +430,7 @@ const HELP: &str = "anicraft [file.anicraft|file.fla|file.xfl] [--version] [--sc
      --renderer   the window's graphics (also ANICRAFT_RENDERER); default automatic, falling back to OpenGL\n\
      --theme      a built-in look, or a theme file of your own, for this run only\n\
      --check-theme  says whether a theme file would be used (exit 0) or why it is refused (exit 1)\n\
-     --open       shows a panel at start (handy with --screenshot for visual checks)\n\
+     --open       shows a panel at start (try --open array with --screenshot)\n\
      --shot-width scales the screenshot down to this width (the user guide's pictures)\n\
      ANICRAFT_STAGE_RENDERER=gpu|cpu  stage renderer (default gpu, falling back to cpu; ADR 0032)\n\
      --theme      the interface palette for this run (not saved)\n\
@@ -835,6 +839,8 @@ mod parenting_ui_tests;
 mod tilt_ui_tests;
 #[cfg(test)]
 mod long_stroke_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod pen_ui_tests;
 mod ink;
 #[cfg(test)]
 mod zoom_tests;

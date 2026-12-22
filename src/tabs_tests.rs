@@ -357,6 +357,77 @@ fn a_close_waits_while_the_system_save_panel_is_up() {
 }
 
 #[test]
+fn quitting_with_a_nudge_in_the_same_input_pass_asks_about_unsaved_work() {
+    for native in [false, true] {
+        let (ctx, mut app) = app();
+        app.run("draw.rect", json!({"x": 0, "y": 0, "w": 10, "h": 10})).unwrap();
+        app.run("modify.convert_to_symbol", json!({"name": "Nudge source"})).unwrap();
+        app.s.mark_saved();
+        settle(&ctx, &mut app);
+        let before = app.s.doc.clone();
+        let mut events = Vec::new();
+        if !native {
+            events.push(Event::Key { key: Key::Q, physical_key: None, pressed: true, repeat: false, modifiers: ctrl() });
+        }
+        events.push(Event::Key { key: Key::ArrowRight, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+        let mut pass = input(Modifiers::NONE, events);
+        if native {
+            app.shot = None;
+            pass.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+        }
+        let out = frame(&ctx, &mut app, pass);
+        assert!(app.s.is_dirty() && app.s.doc != before, "the nudge must reach the document");
+        assert!(!app.allow_close && app.tabs.asking(), "the new work must get a save decision (native={native})");
+        assert_eq!(asked_about(&app), ["Untitled"]);
+        let viewport = &out.viewport_output[&egui::ViewportId::ROOT];
+        assert!(!viewport.commands.contains(&egui::ViewportCommand::Close));
+        if native {
+            assert!(viewport.commands.contains(&egui::ViewportCommand::CancelClose));
+        }
+        answer(&mut app, Answer::Cancel);
+        settle(&ctx, &mut app);
+        assert!(app.s.is_dirty() && !app.allow_close && app.tabs.closing.is_none());
+    }
+}
+
+#[test]
+fn a_clean_quit_closes_once_without_a_save_question() {
+    let (ctx, mut app) = app();
+    app.s.mark_saved();
+    let out = frame(&ctx, &mut app, key(Key::Q, ctrl()));
+    assert!(app.allow_close && !app.tabs.asking());
+    assert!(out.viewport_output[&egui::ViewportId::ROOT].commands.contains(&egui::ViewportCommand::Close));
+    quit(&mut app);
+    let out = frame(&ctx, &mut app, input(Modifiers::NONE, vec![]));
+    assert!(!out.viewport_output[&egui::ViewportId::ROOT].commands.contains(&egui::ViewportCommand::Close));
+}
+
+#[test]
+fn quit_discard_covers_only_the_document_versions_in_the_question() {
+    for other_tab in [false, true] {
+        let (ctx, mut app) = app();
+        three(&mut app);
+        app.run("layer.new", json!({})).unwrap();
+        quit(&mut app);
+        settle(&ctx, &mut app);
+        assert_eq!(asked_about(&app), ["Untitled 3"]);
+        answer(&mut app, Answer::Discard);
+
+        if other_tab {
+            assert!(activate(&mut app, 1));
+        }
+        app.run("layer.new", json!({})).unwrap();
+        quit(&mut app);
+        settle(&ctx, &mut app);
+        assert!(!app.allow_close && app.tabs.asking());
+        assert_eq!(asked_about(&app), [if other_tab { "Untitled 2" } else { "Untitled 3" }]);
+        answer(&mut app, Answer::Discard);
+        settle(&ctx, &mut app);
+        assert!(app.allow_close && app.tabs.closing.is_none());
+    }
+}
+
+#[test]
 fn quitting_asks_once_for_every_unsaved_document() {
     let (ctx, mut app) = app();
     three(&mut app);

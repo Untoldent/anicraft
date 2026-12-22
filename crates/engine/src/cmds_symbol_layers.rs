@@ -77,6 +77,9 @@ fn break_apart_to_layers(s: &mut Session, _: &Value) -> Result<Value> {
     if sym.timeline.layers.iter().any(|l| l.kind == LayerKind::Armature) {
         return Err(EngineError::State(format!("“{}” holds an armature, which can't be placed by an instance's transform yet: edit the symbol instead", sym.name)));
     }
+    if sym.timeline.layers.iter().any(|l| l.rig_parent.is_some()) {
+        return Err(EngineError::State(format!("“{}” has layers linked by layer parenting, which the copies can't keep: remove the links, or edit the symbol instead", sym.name)));
+    }
     if tl.layers.len() + sym.timeline.layers.len() + 1 > MAX_LAYERS {
         return Err(EngineError::State(format!("too many layers (limit {MAX_LAYERS})")));
     }
@@ -97,6 +100,7 @@ fn break_apart_to_layers(s: &mut Session, _: &Value) -> Result<Value> {
     // where the instance puts them, exact on their keys and close between them.
     let [a, b, c, d, tx, ty] = place.m;
     let even = b == 0.0 && c == 0.0 && a > 0.0 && (a - d).abs() <= 1e-6 * a;
+    check_explicit_path_placement(&sym.timeline, even, a, anicraft_geom::Vec2::new(tx, ty))?;
     let mut rekeyed = false;
     // A copy with ids of its own, placed as the instance placed the symbol.
     let mut next = || s.doc.alloc_id();
@@ -150,6 +154,21 @@ fn break_apart_to_layers(s: &mut Session, _: &Value) -> Result<Value> {
     tl.repair_masks();
     s.selection.clear();
     Ok(json!({"folder": folder.0, "layers": ids, "frames": frames, "from": start, "symbol": sym.id.0, "left_out": left_out}))
+}
+
+/// Explicit path timing is distance-based. Rekeying a transformed path does not
+/// preserve that distance or the handedness of a turn. Refuse before allocating IDs.
+fn check_explicit_path_placement(timeline: &anicraft_doc::Timeline, even: bool, scale: f32, delta: anicraft_geom::Vec2) -> Result<()> {
+    for k in timeline.layers.iter().flat_map(|l| &l.keyframes) {
+        if let Some(motion) = &k.motion
+            && motion.has_extended_path_options()
+            && motion.target_index(&k.elements).is_some()
+            && !(even && motion.clone().place_scaled(scale, delta))
+        {
+            return Err(EngineError::State("this symbol has explicit motion path timing: Break Apart to Layers needs a move or uniform positive scale that keeps the path in range".into()));
+        }
+    }
+    Ok(())
 }
 
 /// Convert Layers to Symbol.
