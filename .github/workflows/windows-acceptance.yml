@@ -29,7 +29,6 @@ jobs:
     env:
       CARGO_BUILD_JOBS: '2'
       CARGO_INCREMENTAL: '0'
-      CARGO_TARGET_DIR: ${{ runner.temp }}/anicraft-acceptance-target
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
       ANICRAFT_REQUIRE_WINRES: '1'
 
@@ -46,6 +45,7 @@ jobs:
           if ($env:EXPECTED_SHA -and $env:EXPECTED_SHA -notmatch '^[0-9a-fA-F]{7,40}$') {
             throw 'Expected SHA must be 7-40 hexadecimal characters.'
           }
+          "CARGO_TARGET_DIR=$(Join-Path $env:RUNNER_TEMP 'anicraft-acceptance-target')" >> $env:GITHUB_ENV
           "pr=$env:PR" >> $env:GITHUB_OUTPUT
           "ref=refs/pull/$env:PR/head" >> $env:GITHUB_OUTPUT
 
