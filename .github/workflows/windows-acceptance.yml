@@ -1,0 +1,188 @@
+name: Windows PR acceptance
+run-name: "Windows acceptance - PR #${{ inputs.pr_number }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'PR number in storytold/anicraft (numbers only)'
+        required: true
+        type: string
+      expected_sha:
+        description: 'Optional expected commit SHA (7-40 hex characters)'
+        required: false
+        type: string
+
+# This is a manual build of public PR code in an ephemeral GitHub-hosted runner.
+# Do not add secrets, write permissions, shared caches or deployment steps.
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: github.repository == 'Untoldent/anicraft'
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
+      CARGO_TARGET_DIR: ${{ runner.temp }}/anicraft-acceptance-target
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
+      ANICRAFT_REQUIRE_WINRES: '1'
+
+    steps:
+      - name: Validate request
+        id: request
+        env:
+          PR: ${{ inputs.pr_number }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          if ($env:PR -notmatch '^[1-9][0-9]{0,8}$') {
+            throw 'Enter an upstream PR number, for example 709.'
+          }
+          if ($env:EXPECTED_SHA -and $env:EXPECTED_SHA -notmatch '^[0-9a-fA-F]{7,40}$') {
+            throw 'Expected SHA must be 7-40 hexadecimal characters.'
+          }
+          "pr=$env:PR" >> $env:GITHUB_OUTPUT
+          "ref=refs/pull/$env:PR/head" >> $env:GITHUB_OUTPUT
+
+      - name: Check out the upstream PR head (not the merge commit)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/anicraft
+          ref: ${{ steps.request.outputs.ref }}
+          path: candidate
+          persist-credentials: false
+
+      - name: Verify head and read dependency pins
+        id: candidate
+        working-directory: candidate
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          $sha = (git rev-parse HEAD).Trim().ToLowerInvariant()
+          if ($LASTEXITCODE -ne 0 -or $sha -notmatch '^[0-9a-f]{40}$') {
+            throw 'Could not identify the checked-out commit.'
+          }
+          if ($env:EXPECTED_SHA -and -not $sha.StartsWith($env:EXPECTED_SHA.ToLowerInvariant())) {
+            throw "PR head is $sha, not $env:EXPECTED_SHA. Check the current PR before building."
+          }
+          "sha=$sha" >> $env:GITHUB_OUTPUT
+          "short=$($sha.Substring(0,12))" >> $env:GITHUB_OUTPUT
+          "ANICRAFT_BUILD_SHA=$sha" >> $env:GITHUB_ENV
+          $fonts = ''
+          foreach ($file in @('.github/workflows/platforms.yml', '.github/workflows/ci.yml', '.github/workflows/release.yml')) {
+            if ((Test-Path $file) -and (Get-Content $file -Raw) -match '(?m)^\s*craft-fonts-ref:\s*([0-9a-fA-F]{40})\s*(?:#.*)?$') {
+              $fonts = $Matches[1]
+              break
+            }
+          }
+          $i18n = ''
+          if (Test-Path 'craft-i18n.rev') {
+            $i18n = (Get-Content 'craft-i18n.rev' -Raw).Trim()
+            if ($i18n -notmatch '^[0-9a-fA-F]{40}$') { throw 'Invalid craft-i18n.rev pin.' }
+          }
+          "fonts=$fonts" >> $env:GITHUB_OUTPUT
+          "i18n=$i18n" >> $env:GITHUB_OUTPUT
+          Write-Host "Building $sha"
+          if (-not $fonts) { Write-Warning 'No font pin found; using built-in fallback fonts.' }
+          if (-not $i18n) { Write-Host 'No i18n pin found; using built-in English.' }
+
+      - name: Check out pinned fonts
+        if: steps.candidate.outputs.fonts != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-fonts
+          ref: ${{ steps.candidate.outputs.fonts }}
+          path: craft-fonts
+          persist-credentials: false
+
+      - name: Check out pinned translations
+        if: steps.candidate.outputs.i18n != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-i18n
+          ref: ${{ steps.candidate.outputs.i18n }}
+          path: craft-i18n
+          persist-credentials: false
+
+      - name: Install Rust MSVC toolchain
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Rust installation failed.' }
+
+      - name: Build Windows x64
+        working-directory: candidate
+        run: |
+          if (Test-Path "$env:GITHUB_WORKSPACE/craft-fonts") {
+            $env:CRAFT_FONTS_DIR = "$env:GITHUB_WORKSPACE/craft-fonts"
+            $env:CRAFT_FONTS_REQUIRED = '1'
+          }
+          if (Test-Path "$env:GITHUB_WORKSPACE/craft-i18n") {
+            $env:CRAFT_I18N_DIR = "$env:GITHUB_WORKSPACE/craft-i18n"
+            $env:CRAFT_I18N_REQUIRED = '1'
+          }
+          $env:ANICRAFT_BUILD_DATE = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd')
+          cargo +stable-x86_64-pc-windows-msvc build --release --locked -p anicraft --bin anicraft --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Cargo build failed.' }
+
+      - name: Verify and package the executable
+        env:
+          PR: ${{ steps.request.outputs.pr }}
+          SHA: ${{ steps.candidate.outputs.sha }}
+          SHORT: ${{ steps.candidate.outputs.short }}
+          FONTS: ${{ steps.candidate.outputs.fonts }}
+          I18N: ${{ steps.candidate.outputs.i18n }}
+        run: |
+          $source = Join-Path $env:CARGO_TARGET_DIR 'x86_64-pc-windows-msvc/release/anicraft.exe'
+          $out = Join-Path $env:RUNNER_TEMP 'acceptance-output'
+          New-Item -ItemType Directory -Path $out -Force | Out-Null
+          $name = "AniCraft-PR$env:PR-$env:SHORT.exe"
+          $exe = Join-Path $out $name
+          Copy-Item -LiteralPath $source -Destination $exe
+          $bytes = [IO.File]::ReadAllBytes($exe)
+          $pe = [BitConverter]::ToInt32($bytes, 0x3C)
+          if ([BitConverter]::ToUInt16($bytes, $pe + 4) -ne 0x8664) { throw 'Not a Windows x64 executable.' }
+          $version = (& $exe --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $version -notmatch 'AniCraft') { throw "Version check failed: $version" }
+          $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+          if ($hash -ne (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash) { throw 'Copy checksum mismatch.' }
+          "$hash  $name" | Set-Content -LiteralPath "$exe.sha256" -Encoding ascii
+          # Portable marker, supported by current AniCraft builds (ADR 0094).
+          'Acceptance build: keep settings next to this executable.' | Set-Content (Join-Path $out 'anicraft-portable') -Encoding ascii
+          $notices = New-Item -ItemType Directory -Path (Join-Path $out 'notices') -Force
+          foreach ($file in @('LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE', 'ATTRIBUTION.md')) {
+            $path = Join-Path "$env:GITHUB_WORKSPACE/candidate" $file
+            if (Test-Path $path) { Copy-Item -LiteralPath $path -Destination $notices.FullName }
+          }
+          if ($env:FONTS) {
+            Get-ChildItem "$env:GITHUB_WORKSPACE/craft-fonts/fonts/*/OFL.txt" -File -ErrorAction SilentlyContinue | ForEach-Object {
+              Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $notices.FullName "$($_.Directory.Name)-OFL.txt")
+            }
+          }
+          @(
+            "Source: https://github.com/storytold/anicraft/pull/$env:PR"
+            "Commit: $env:SHA"
+            "Version: $version"
+            "Fonts pin (empty = fallback): $env:FONTS"
+            "Translations pin (empty = built-in English): $env:I18N"
+            "Rust: $(rustc +stable-x86_64-pc-windows-msvc --version)"
+            "Cargo: $(cargo +stable-x86_64-pc-windows-msvc --version)"
+            'Windows x64, release, locked dependencies, two build jobs'
+            'Unsigned acceptance executable; not an official release.'
+            "SHA-256: $hash"
+          ) | Set-Content (Join-Path $out 'BUILD.txt') -Encoding utf8
+          Write-Host "$version - SHA-256 $hash"
+          "PR #$env:PR head: $env:SHA" >> $env:GITHUB_STEP_SUMMARY
+          "Executable SHA-256: $hash" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload Windows acceptance artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: anicraft-pr-${{ steps.request.outputs.pr }}-${{ steps.candidate.outputs.short }}-windows-x64
+          path: ${{ runner.temp }}/acceptance-output/
+          if-no-files-found: error
+          retention-days: 7
