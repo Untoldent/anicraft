@@ -254,6 +254,23 @@ pub fn clear(dir: &Path, id: &str) -> Result<usize> {
     Ok(n)
 }
 
+/// Wait for one known handoff session, keeping the normal scan's liveness checks
+/// intact. Called on the replacement's bounded startup worker, never the UI thread.
+pub fn wait_for_release(dir: &Path, id: &str) -> Result<()> {
+    check_id(id)?;
+    let lock = match OpenOptions::new().read(true).write(true).open(file(dir, id, "lock")) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    match lock.lock() {
+        Ok(()) => lock.unlock()?,
+        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {} // Same as SessionLock::acquire.
+        Err(e) => return Err(e.into()),
+    }
+    Ok(())
+}
+
 /// Whether session `id` is running: its lock file is locked by a live process.
 pub fn is_live(dir: &Path, id: &str) -> bool {
     let Ok(f) = OpenOptions::new().read(true).write(true).open(file(dir, id, "lock")) else { return false };
@@ -437,6 +454,10 @@ pub struct Checkpoint {
 }
 
 impl Checkpoint {
+    pub fn session_id(&self) -> &str {
+        &self.id
+    }
+
     /// The document this checkpoint will write. Recovery can finish deferred edits in this
     /// copy while keeping the same writer and original file association.
     pub fn document_mut(&mut self) -> &mut Document {

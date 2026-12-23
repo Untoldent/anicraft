@@ -30,6 +30,7 @@ use anicraft_engine::recovery::Checkpoint;
 #[derive(Default)]
 struct Snapshot {
     files: Vec<PathBuf>,
+    sessions: Vec<String>,
     tabs: Vec<TabSnapshot>,
 }
 
@@ -122,6 +123,7 @@ impl Snapshot {
                 }
             };
             if let Some(checkpoint) = checkpoint {
+                let id = checkpoint.session_id().to_owned();
                 let (result, available) = checkpoint.flush_for_restart();
                 if let Err(error) = result {
                     failures += 1;
@@ -131,6 +133,7 @@ impl Snapshot {
                     }
                 }
                 if available {
+                    self.sessions.push(id);
                     continue;
                 }
             }
@@ -162,8 +165,9 @@ pub fn begin_window(app: &crate::app::App, options: crate::WindowOptions, finish
     });
 }
 
-pub fn finished_window() {
-    BEFORE_PAINT.with(|slot| slot.take());
+/// Retire the paint snapshot and report whether this window was launched for a screenshot.
+pub fn finished_window() -> bool {
+    BEFORE_PAINT.with(|slot| slot.take().is_some_and(|window| window.options.shot.is_some()))
 }
 
 pub fn accept_quit(app: &mut crate::app::App) {
@@ -222,14 +226,31 @@ fn lost_painter_panic(file: &str, message: &str) -> bool {
 }
 
 fn handoff(why: &str, window: WindowRecovery) -> ! {
+    if window.options.shot.is_some() {
+        // --open can edit documents or publish. Neither replay it nor silently drop it.
+        // No other process can complete this invocation's screenshot contract.
+        crate::startup::lost_mid_session();
+        if let Some(mut snapshot) = window.snapshot {
+            snapshot.flush();
+        }
+        (window.finish_session)();
+        let message = "AniCraft screenshot interrupted by graphics device loss. No new image was saved. Please retry the command."; // i18n-exempt: console diagnostic
+        crate::startup::line(message);
+        #[cfg(not(debug_assertions))]
+        eprintln!("{message}");
+        std::process::exit(1);
+    }
     let Some(snapshot) = window.snapshot else {
         (window.finish_session)();
         std::process::exit(0);
     };
     crate::startup::line(&format!("reopening in a fresh process after graphics device loss ({why})"));
     crate::startup::lost_mid_session();
-    let (replacement, failures) =
-        save_and_replace(snapshot, |snapshot| crate::startup::replace_lost_window(&snapshot.files, &window.options), window.finish_session);
+    let (replacement, failures) = save_and_replace(
+        snapshot,
+        |snapshot| crate::startup::replace_lost_window(&snapshot.files, &snapshot.sessions, &window.options),
+        window.finish_session,
+    );
     match replacement {
         Ok(_replacement) => {
             // Keep the pipe alive through exit. The failed graphics stack must not unwind.

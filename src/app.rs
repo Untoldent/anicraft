@@ -375,6 +375,9 @@ pub struct Shot {
     pub requested: bool,
     /// Where the renderer hands the picture back, once it has read the pixels.
     pub image: Option<std::sync::mpsc::Receiver<std::sync::Arc<egui::ColorImage>>>,
+    /// Publish only once the last paint has finished. A lost painter can still abort
+    /// after delivering pixels but before processing the close request.
+    captured: Option<std::sync::Arc<egui::ColorImage>>,
     /// Scaled down to this width when written (`--shot-width`).
     pub width: Option<u32>,
 }
@@ -939,7 +942,7 @@ impl App {
             show_about: false,
             show_files: false,
             show_licenses: false,
-            shot: shot.map(|path| Shot { path, frames: 0, requested: false, image: None, width: None }),
+            shot: shot.map(|path| Shot { path, frames: 0, requested: false, image: None, captured: None, width: None }),
             cursor_stage: None,
             tl_scroll: 0.0,
             tl_cell_w: timeline::CELL_DEFAULT,
@@ -4967,16 +4970,10 @@ impl App {
         let Some(shot) = &mut self.shot else { return };
         shot.frames += 1;
         ctx.request_repaint();
-        let image = shot.image.as_ref().and_then(|r| r.try_recv().ok());
-        if let Some(img) = image {
-            let img = match shot.width {
-                Some(w) => shrink(&img, w as usize),
-                None => (*img).clone(),
-            };
-            match write_screenshot(&shot.path, &img) {
-                Ok(()) => println!("screenshot saved to {}", shot.path.display()),
-                Err(e) => eprintln!("screenshot failed: {e}"),
-            }
+        if shot.captured.is_none() {
+            shot.captured = shot.image.as_ref().and_then(|r| r.try_recv().ok());
+        }
+        if shot.captured.is_some() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
@@ -5135,6 +5132,7 @@ pub(crate) fn app_mark(ctx: &egui::Context) -> egui::TextureHandle {
 }
 
 /// Writes a window's screenshot as a PNG (screenshot runs), making its folder if needed.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn write_screenshot(path: &std::path::Path, img: &egui::ColorImage) -> Result<(), String> {
     let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
     let png = anicraft_render::encode_png(img.size[0] as u32, img.size[1] as u32, &rgba).map_err(|e| e.to_string())?;
@@ -5143,7 +5141,17 @@ pub(crate) fn write_screenshot(path: &std::path::Path, img: &egui::ColorImage) -
     {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    std::fs::write(path, png).map_err(|e| e.to_string())
+    // Never truncate an existing screenshot before a complete replacement is ready.
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let tmp = PathBuf::from(name);
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(|e| e.to_string())?;
+    let result = std::io::Write::write_all(&mut file, &png);
+    drop(file);
+    result.and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
 }
 
 /// A screenshot scaled down to `width` pixels across (kept when it is already narrower), each
@@ -5283,7 +5291,12 @@ impl eframe::App for App {
     /// copy; otherwise the work is written once more and offered at the next start.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         #[cfg(not(target_arch = "wasm32"))]
-        crate::gpu_watch::finished_window();
+        let stalled_shot = {
+            if self.shot.is_some() {
+                crate::gpu_watch::check_device();
+            }
+            crate::gpu_watch::finished_window() && self.reopen_after_surface_stall.is_some()
+        };
         // The Test Movie window's place, for next time (ADR 0062).
         crate::test_movie::remember_place(self);
         // And the floating panels' windows (ADR 0075).
@@ -5294,7 +5307,10 @@ impl eframe::App for App {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(files) = self.reopen_after_surface_stall.take() {
             crate::tabs::finish_graphics_checkpoints(self);
-            crate::startup::ask_reopen(files);
+            // A surface retry would filter --open and could capture a different view.
+            if !stalled_shot {
+                crate::startup::ask_reopen(files);
+            }
         } else {
             crate::tabs::finish_all(self, clean);
         }
@@ -5311,6 +5327,24 @@ impl eframe::App for App {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(hook) = self.at_exit.take() {
             hook();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if stalled_shot {
+            eprintln!("AniCraft screenshot interrupted by a stalled surface. Please retry the command."); // i18n-exempt: console diagnostic
+            std::process::exit(1);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(shot) = &mut self.shot
+            && let Some(image) = shot.captured.take()
+        {
+            let scaled = shot.width.map(|w| shrink(&image, w as usize));
+            match write_screenshot(&shot.path, scaled.as_ref().unwrap_or(&image)) {
+                Ok(()) => println!("screenshot saved to {}", shot.path.display()),
+                Err(e) => {
+                    eprintln!("screenshot failed: {e}");
+                    std::process::exit(1);
+                }
+            }
         }
     }
 

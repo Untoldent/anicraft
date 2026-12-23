@@ -359,18 +359,58 @@ pub fn take_reopen() -> Option<Vec<PathBuf>> {
 #[cfg(not(target_arch = "wasm32"))]
 const REOPEN_PIPE: &str = "ANICRAFT_GPU_REOPEN_PIPE";
 
-/// The replacement receives an empty pipe. Its writer stays alive until the failing process
-/// exits, so the replacement can take over the profile, logs and recovery folder.
+/// EOF orders startup after the original's final profile update. It does not order
+/// Windows' release of the original process's individual recovery file locks.
+#[cfg(not(target_arch = "wasm32"))]
+const REOPEN_SESSIONS: &str = "ANICRAFT_GPU_REOPEN_SESSIONS";
+
+#[cfg(not(target_arch = "wasm32"))]
+pub const HANDOFF_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Neither a stalled parent nor a lingering OS handle may hang a replacement. On
+/// failure the replacement exits before discovery, leaving all copies untouched.
+#[cfg(not(target_arch = "wasm32"))]
+fn bounded_wait(timeout: std::time::Duration, wait: impl FnOnce() -> std::io::Result<()> + Send + 'static) -> std::io::Result<()> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new().name("anicraft-recovery-wait".into()).spawn(move || {
+        let _ = tx.send(wait());
+    })?;
+    rx.recv_timeout(timeout).map_err(|error| {
+        let kind = match error {
+            std::sync::mpsc::RecvTimeoutError::Timeout => std::io::ErrorKind::TimedOut,
+            std::sync::mpsc::RecvTimeoutError::Disconnected => std::io::ErrorKind::BrokenPipe,
+        };
+        std::io::Error::new(kind, format!("graphics recovery handoff: {error}. Reopen AniCraft to recover your work.")) // i18n-exempt: startup diagnostic
+    })?
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub fn wait_for_failed_window() -> std::io::Result<Option<WindowBackend>> {
     let Some(backend) = std::env::var_os(REOPEN_PIPE) else { return Ok(None) };
     let backend = backend.to_str().and_then(|name| crate::platform::forced_backend(Some(name)))
         .ok_or_else(|| std::io::Error::other("invalid graphics recovery backend"))?; // i18n-exempt: startup diagnostic
-    match std::io::Read::read_exact(&mut std::io::stdin().lock(), &mut [0]) {
-        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(Some(backend)),
+    bounded_wait(HANDOFF_TIMEOUT, || match std::io::Read::read_exact(&mut std::io::stdin().lock(), &mut [0]) {
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(()),
         Err(e) => Err(e),
         Ok(()) => Err(std::io::Error::other("invalid graphics recovery pipe")), // i18n-exempt: startup diagnostic
+    })?;
+    Ok(Some(backend))
+}
+
+/// Only after profile validation is the replacement's recovery directory known.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn wait_for_recovery_copies(timeout: std::time::Duration) -> std::io::Result<()> {
+    let ids = std::env::var(REOPEN_SESSIONS).map_err(std::io::Error::other)?;
+    if ids.is_empty() {
+        return Ok(());
     }
+    let dir = crate::platform::recovery_dir().ok_or_else(|| std::io::Error::other("missing recovery directory"))?;
+    bounded_wait(timeout, move || {
+        for id in ids.split(',') {
+            anicraft_engine::recovery::wait_for_release(&dir, id).map_err(std::io::Error::other)?;
+        }
+        Ok(())
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -436,12 +476,21 @@ fn replacement_command(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn replace_lost_window(files: &[PathBuf], options: &crate::WindowOptions) -> std::io::Result<std::process::Child> {
+pub fn replace_lost_window(files: &[PathBuf], sessions: &[String], options: &crate::WindowOptions) -> std::io::Result<std::process::Child> {
+    if options.shot.is_some() {
+        return Err(std::io::Error::other("interrupted screenshot must be retried by the caller")); // i18n-exempt: console diagnostic
+    }
     if std::env::var_os(REOPEN_PIPE).is_some() {
         return Err(std::io::Error::other("the replacement window also lost its device")); // i18n-exempt: startup diagnostic
     }
     let failed = CURRENT.lock().ok().and_then(|current| current.map(|(_, backend)| backend)).unwrap_or_default();
-    replacement_command(&std::env::current_exe()?, crate::launch_profile::current(), failed, files, options).spawn()
+    let mut command = replacement_command(&std::env::current_exe()?, crate::launch_profile::current(), failed, files, options);
+    command.env(REOPEN_SESSIONS, sessions.join(","));
+    #[cfg(test)]
+    if std::env::var_os(handoff_tests::ROOT).is_some() {
+        return handoff_tests::spawn(&command);
+    }
+    command.spawn()
 }
 
 /// Whether a failure after the window was up came from the graphics (wgpu, its surface, the
@@ -563,6 +612,10 @@ pub fn give_up(why: &str) {
     };
     let _ = rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title(tr!("AniCraft couldn't start")).set_description(text).set_buttons(rfd::MessageButtons::Ok).show();
 }
+
+#[cfg(test)]
+#[path = "gpu_handoff_tests.rs"]
+mod handoff_tests;
 
 #[cfg(test)]
 mod tests {
@@ -708,7 +761,12 @@ mod tests {
                 assert!(!recovery.join(format!("{id}.json")).exists());
                 assert_eq!(format::load(&recovery::document_path(&recovery, id)).unwrap(), sample::demo());
                 assert!(recovery::scan(&recovery, None).is_empty());
-                let _replacement = process("replacement", &root).env(REOPEN_PIPE, "dx12").stdin(Stdio::piped()).spawn().unwrap();
+                let _replacement = process("replacement", &root)
+                    .env(REOPEN_PIPE, "dx12")
+                    .env(REOPEN_SESSIONS, format!("{},{}", described.id(), id))
+                    .stdin(Stdio::piped())
+                    .spawn()
+                    .unwrap();
                 health.finish(false).unwrap();
                 // Deliberately skip dropping the autosaver, just as the losing window does.
                 std::process::exit(i32::from(result.is_err()));
@@ -717,13 +775,15 @@ mod tests {
                 let root = PathBuf::from(std::env::var_os(ROOT).unwrap());
                 let result = || {
                     assert_eq!(wait_for_failed_window().unwrap(), Some(Dx12));
-                    assert!(replace_lost_window(&[], &crate::WindowOptions::default()).is_err());
+                    assert!(replace_lost_window(&[], &[], &crate::WindowOptions::default()).is_err());
                     let command = replacement_command(
                         Path::new("anicraft"), &Profile::NightlyV1(root.clone()), Dx12, &["--version".into()], &crate::WindowOptions::default(),
                     );
                     let launch = launch_profile::prepare_launch(BuildFlavor::NightlyV1, command.get_args().map(OsString::from)).unwrap();
                     assert!(!launch.is_version_query());
                     assert_eq!(launch_profile::current().root(), Some(root.as_path()));
+                    assert_eq!(crate::platform::recovery_dir(), Some(root.join("Recovery")));
+                    wait_for_recovery_copies(HANDOFF_TIMEOUT).unwrap();
                     let health = Session::begin(launch_profile::current().root(), "child", None).unwrap().unwrap();
                     assert!(!health.previous_unclean());
                     let recovery = root.join("Recovery");

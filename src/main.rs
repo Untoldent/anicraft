@@ -281,9 +281,9 @@ fn run(attempt: startup::Attempt, files: &[PathBuf], options: WindowOptions, reo
                     "AniCraft Nightly could not record its session health in its profile. You can still edit, but an abnormal exit is not noticed."
                 ));
             }
-            // macOS has no code path after `run_native`: a clean quit finishes here.
-            #[cfg(target_os = "macos")]
-            {
+            // macOS has no return path from run_native. A screenshot can also exit
+            // here with a write error, so finish the profile before publishing it.
+            if cfg!(target_os = "macos") || a.shot.is_some() {
                 let exit = nightly.clone();
                 a.at_exit = Some(Box::new(move || exit.finish(true)));
             }
@@ -540,12 +540,18 @@ fn control_port(flag: Option<u16>) -> Option<u16> {
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     // Wait before even probing the launch profile: the original still owns its profile,
-    // logs and recovery locks until it exits.
+    // logs and recovery copies. Check the individual locks once the profile is known.
     let failed_backend = startup::wait_for_failed_window().map_err(|error| {
         eprintln!("AniCraft could not start graphics recovery: {error}"); // i18n-exempt: console diagnostic
         eframe::Error::AppCreation(error.into())
     })?;
     let Some(arguments) = prepare_launch() else { return Ok(()) };
+    if failed_backend.is_some() {
+        startup::wait_for_recovery_copies(startup::HANDOFF_TIMEOUT).map_err(|error| {
+            eprintln!("AniCraft could not resume graphics recovery: {error}"); // i18n-exempt: console diagnostic
+            eframe::Error::AppCreation(error.into())
+        })?;
+    }
     // Nightly has no updater: the Launcher owns its version (`docs/nightly-release-preparation.md`).
     if platform::stable_services_allowed()
         && let Some(result) = updates::finish_helper()
