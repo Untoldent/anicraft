@@ -396,7 +396,7 @@ fn export_png(s: &mut Session, p: &Value) -> Result<Value> {
 pub(crate) const MAX_IMPORT_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Whether `path` names a raster image file AniCraft imports as a bitmap.
-pub(crate) fn is_image(path: &std::path::Path) -> bool {
+pub fn is_image(path: &std::path::Path) -> bool {
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
     matches!(ext.as_deref(), Some("png" | "jpg" | "jpeg" | "bmp" | "webp" | "gif"))
 }
