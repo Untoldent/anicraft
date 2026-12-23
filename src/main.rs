@@ -288,7 +288,7 @@ fn run(attempt: startup::Attempt, files: &[PathBuf], options: WindowOptions, reo
                 a.at_exit = Some(Box::new(move || exit.finish(true)));
             }
             if let Some(s) = a.shot.as_mut() {
-                s.width = look.shot_width;
+                s.require_output(look.shot_width);
             }
             if a.shot.is_none() && platform::stable_services_allowed() {
                 a.show_update_outcome_on_start();

@@ -379,7 +379,17 @@ pub struct Shot {
     /// after delivering pixels but before processing the close request.
     captured: Option<std::sync::Arc<egui::ColorImage>>,
     /// Scaled down to this width when written (`--shot-width`).
-    pub width: Option<u32>,
+    width: Option<u32>,
+    /// A native command must produce a file. Headless UI harnesses also use
+    /// screenshot mode for isolation without requesting a file.
+    output_required: bool,
+}
+
+impl Shot {
+    pub fn require_output(&mut self, width: Option<u32>) {
+        self.width = width;
+        self.output_required = true;
+    }
 }
 
 pub const SHOT_FRAMES: u32 = 120;
@@ -942,7 +952,7 @@ impl App {
             show_about: false,
             show_files: false,
             show_licenses: false,
-            shot: shot.map(|path| Shot { path, frames: 0, requested: false, image: None, captured: None, width: None }),
+            shot: shot.map(|path| Shot { path, frames: 0, requested: false, image: None, captured: None, width: None, output_required: false }),
             cursor_stage: None,
             tl_scroll: 0.0,
             tl_cell_w: timeline::CELL_DEFAULT,
@@ -4989,7 +4999,6 @@ impl App {
             });
         }
         if shot.frames > SHOT_FRAMES + 600 {
-            eprintln!("screenshot: the renderer never delivered a frame");
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
@@ -5334,9 +5343,14 @@ impl eframe::App for App {
             std::process::exit(1);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(shot) = &mut self.shot
-            && let Some(image) = shot.captured.take()
-        {
+        if let Some(shot) = &mut self.shot {
+            let Some(image) = shot.captured.take() else {
+                if shot.output_required {
+                    eprintln!("AniCraft screenshot failed before a frame arrived. Please retry the command."); // i18n-exempt: console diagnostic
+                    std::process::exit(1);
+                }
+                return;
+            };
             let scaled = shot.width.map(|w| shrink(&image, w as usize));
             match write_screenshot(&shot.path, scaled.as_ref().unwrap_or(&image)) {
                 Ok(()) => println!("screenshot saved to {}", shot.path.display()),

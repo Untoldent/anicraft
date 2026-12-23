@@ -85,10 +85,10 @@ fn early_pipe_eof_cannot_authorize_discovery_while_the_source_is_locked() {
 
 #[test]
 fn interrupted_screenshot_fails_without_reopening_or_replacing_the_output() {
-    for role in ["shot", "shot-panic", "shot-stall"] {
+    for role in ["shot", "shot-panic", "shot-stall", "shot-timeout", "shot-closed"] {
         isolated(role, |root| {
             let png = root.join("library.png");
-            if role == "shot" {
+            if matches!(role, "shot" | "shot-timeout" | "shot-closed") {
                 fs::write(&png, b"previous output").unwrap();
             }
             let child = process(root, role).stderr(fs::File::create(root.join("stderr")).unwrap()).spawn().unwrap();
@@ -96,7 +96,7 @@ fn interrupted_screenshot_fails_without_reopening_or_replacing_the_output() {
             let error = fs::read_to_string(root.join("stderr")).unwrap();
             assert!(error.contains("screenshot") && error.contains("retry"), "{error}");
             assert!(!root.join("reopened").exists());
-            if role == "shot" {
+            if matches!(role, "shot" | "shot-timeout" | "shot-closed") {
                 assert_eq!(fs::read(png).unwrap(), b"previous output");
             } else {
                 assert!(!png.exists());
@@ -128,19 +128,24 @@ fn participant() {
                 std::panic::resume_unwind(reason);
             }
         }
-        "shot" | "shot-panic" | "shot-stall" | "shot-success" | "shot-write-error" => {
+        "shot" | "shot-panic" | "shot-stall" | "shot-timeout" | "shot-closed" | "shot-success" | "shot-write-error" => {
             begin(Some(root.join("logs")));
             let options = crate::WindowOptions { shot: Some(root.join("library.png")), open: Some("library".into()), ..Default::default() };
             let ctx = egui::Context::default();
             let mut app = App::with_context(&ctx, Session::default(), options.shot.clone());
             app.open_panel(options.open.as_deref());
             gpu_watch::begin_window(&app, options, || {});
-            if role != "shot" {
+            let shot = app.shot.as_mut().unwrap();
+            shot.require_output(Some(2));
+            if role == "shot-timeout" {
+                shot.requested = true;
+                shot.frames = crate::app::SHOT_FRAMES + 600;
+                let mut output = ctx.run_ui(Default::default(), |ui| app.frame(ui));
+                output.textures_delta.clear();
+            } else if !matches!(role.as_str(), "shot" | "shot-closed") {
                 // Pixels delivered to the app before the last paint fails or succeeds.
                 let (tx, rx) = std::sync::mpsc::channel();
-                let shot = app.shot.as_mut().unwrap();
                 shot.requested = true;
-                shot.width = Some(2);
                 shot.image = Some(rx);
                 tx.send(std::sync::Arc::new(egui::ColorImage::new([4, 2], vec![egui::Color32::GREEN; 8]))).unwrap();
                 let mut output = ctx.run_ui(Default::default(), |ui| app.frame(ui));
@@ -150,7 +155,7 @@ fn participant() {
             if role == "shot-stall" {
                 app.reopen_after_surface_stall = Some(Vec::new());
             }
-            if matches!(role.as_str(), "shot-success" | "shot-stall" | "shot-write-error") {
+            if matches!(role.as_str(), "shot-success" | "shot-stall" | "shot-write-error" | "shot-timeout" | "shot-closed") {
                 eframe::App::on_exit(&mut app, None);
             } else {
                 simulate_loss(role.ends_with("panic"));

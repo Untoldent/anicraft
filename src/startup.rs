@@ -404,7 +404,7 @@ pub fn wait_for_recovery_copies(timeout: std::time::Duration) -> std::io::Result
     if ids.is_empty() {
         return Ok(());
     }
-    let dir = crate::platform::recovery_dir().ok_or_else(|| std::io::Error::other("missing recovery directory"))?;
+    let dir = crate::platform::recovery_dir().ok_or_else(|| std::io::Error::other("missing recovery directory"))?; // i18n-exempt: startup diagnostic
     bounded_wait(timeout, move || {
         for id in ids.split(',') {
             anicraft_engine::recovery::wait_for_release(&dir, id).map_err(std::io::Error::other)?;
