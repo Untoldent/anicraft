@@ -429,9 +429,8 @@ pub fn workspace(app: &mut App, ui: &mut egui::Ui) -> Vec<crate::tabs::Act> {
             continue;
         }
         let id = Id::unique(("dock_zone", side, app.dock_view.epoch));
-        // Keep egui's remembered normal size separate from the temporary compressed layout.
+        // Keep the panel scope stable so its contents retain focus and scroll state.
         let compressed = !side.stacks() && row_min < MIN_ROW;
-        let id = if compressed { id.with("compressed") } else { id };
         let (auto, max, min) = if side.stacks() {
             (dock_w, (room.x * 0.5).max(MIN_SIDE + 20.0), MIN_SIDE)
         } else {
@@ -450,7 +449,7 @@ pub fn workspace(app: &mut App, ui: &mut egui::Ui) -> Vec<crate::tabs::Act> {
         // egui salts the panel's memory and resize handle with the parent Ui's scope.
         let panel_id = ui.scope_id().with(id);
         let resize = panel_id.with("__resize");
-        let constrained_height = (!side.stacks() && !compressed)
+        let constrained_height = (!side.stacks())
             .then(|| PanelState::load(&ctx, panel_id).map_or(preferred, |state| state.outer_rect.height()))
             .filter(|&height| height > max);
         let panel = match side {
@@ -1806,6 +1805,109 @@ mod tests {
                 assert!(bounds.x0 as f32 >= region.left() && bounds.x1 as f32 <= region.right(), "{name}: {bounds:?}");
             }
         }
+    }
+
+    fn sideways(at: Pos2, delta: f32) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(delta, 0.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            },
+        ]
+    }
+
+    #[test]
+    fn timeline_scroll_survives_compressed_docks() {
+        let (mut app, ctx) = app();
+        app.dock.move_to(Panel::Properties, Target::Split { side: Side::Top, before: None });
+        app.dock.bottom.size = Some(155.0);
+        let render = |app: &mut App, height, events| {
+            let mut raw = input(events);
+            raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, height)));
+            ctx.run_ui(raw, |ui| app.frame(ui)).textures_delta.clear();
+            ctx.data(|d| d.get_temp::<(Rect, f32)>(Id::unique("test_timeline_scroll"))).unwrap()
+        };
+        let settle_at = |app: &mut App, height| {
+            for _ in 0..4 {
+                render(app, height, vec![]);
+            }
+            render(app, height, vec![])
+        };
+        let (area, _) = settle_at(&mut app, 650.0);
+        assert!(app.tl_header_spill > 0.0);
+        render(&mut app, 650.0, sideways(area.center(), -5.0));
+        let (_, scrolled) = settle_at(&mut app, 650.0);
+        assert!(scrolled > 0.0);
+        for height in [415.0, 310.0, 650.0] {
+            let (_, offset) = settle_at(&mut app, height);
+            assert!((offset - scrolled).abs() < 0.5, "{height}: {offset} versus {scrolled}");
+        }
+    }
+
+    #[test]
+    fn long_breadcrumbs_leave_view_controls_reachable() {
+        let (mut app, ctx) = app();
+        app.run("scene.rename", serde_json::json!({"name": "A long scene name ".repeat(8)})).unwrap();
+        let outer = app.s.doc.library[0].id.0;
+        let inner = app.s.doc.library[1].id.0;
+        app.run("symbol.edit", serde_json::json!({ "symbol": outer })).unwrap();
+        app.run("library.place", serde_json::json!({ "symbol": inner })).unwrap();
+        app.run("symbol.edit", serde_json::json!({})).unwrap();
+        let render = |app: &mut App, events| {
+            let mut raw = input(events);
+            raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 650.0)));
+            let mut out = ctx.run_ui(raw, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update
+        };
+        for _ in 0..4 {
+            render(&mut app, vec![]);
+        }
+        let stage = app.dock_view.stage.unwrap();
+        let canvas = app.stage_cache.canvas;
+        let row = stage.with_min_y(app.tabs.rects[0].1.bottom()).with_max_y(canvas.top());
+        let zoom = || ctx.data(|d| d.get_temp::<Rect>(Id::unique("zoom_arrow"))).unwrap();
+        let last = || ctx.data(|d| d.get_temp::<(Rect, Rect)>(Id::unique("test_last_crumb"))).unwrap();
+        let link = ctx.data(|d| d.get_temp::<Id>(Id::unique("test_crumb_link"))).unwrap();
+        assert!(row.contains_rect(zoom()), "{row:?} zoom {:?}", zoom());
+        assert!(!last().1.contains_rect(last().0));
+        let arrow = ctx.data(|d| d.get_temp::<Id>(Id::unique("test_scene_arrow_id"))).unwrap();
+        ctx.memory_mut(|m| m.request_focus(arrow));
+        render(&mut app, vec![egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        for _ in 0..25 {
+            render(&mut app, vec![]);
+        }
+        let focused = ctx.read_response(link).unwrap();
+        assert!(focused.has_focus() && last().1.contains_rect(focused.rect), "{focused:?}");
+        render(&mut app, sideways(last().1.center(), -2000.0));
+        for _ in 0..25 {
+            render(&mut app, vec![]);
+        }
+        ctx.enable_accesskit();
+        let nodes = render(&mut app, vec![]).expect("header accessibility tree").nodes;
+        let (end, clip) = last();
+        for name in ["Zoom presets", "Zoom", "Clip content outside the stage"] {
+            let bounds = nodes.iter().find_map(|(_, node)| (node.label() == Some(name)).then(|| node.bounds()).flatten())
+                .unwrap_or_else(|| panic!("Missing bounds for {name}"));
+            assert!(bounds.x0 as f32 >= clip.right() && bounds.x1 as f32 <= row.right(), "{name}: {bounds:?}");
+            assert!(bounds.y0 as f32 >= row.top() && bounds.y1 as f32 <= row.bottom(), "{name}: {bounds:?}");
+        }
+        assert!(clip.contains_rect(end) && row.contains_rect(end), "{clip:?} end {end:?}");
+        assert!(end.right() <= zoom().left() && row.contains_rect(zoom()));
+        assert!(end.y_range().intersects(zoom().y_range()));
+        assert_eq!(app.stage_cache.canvas, canvas);
+        assert_eq!(app.dock_view.stage, Some(stage));
+        assert!(drawn(&app, Over::Group(Side::Bottom)).unwrap().rect.top() >= stage.bottom());
     }
 
     #[test]

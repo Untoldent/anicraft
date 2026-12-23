@@ -592,11 +592,6 @@ pub fn close_active(app: &mut App) {
     close(app, ids);
 }
 
-pub fn close_others(app: &mut App, keep: u64) {
-    let ids = infos(app).into_iter().map(|t| t.id).filter(|id| *id != keep).collect();
-    close(app, ids);
-}
-
 pub fn close_all(app: &mut App) {
     let ids = infos(app).into_iter().map(|t| t.id).collect();
     close(app, ids);
@@ -750,11 +745,16 @@ fn move_tab(app: &mut App, from: usize, to: usize) {
 /// What the bar asks for this frame.
 pub(crate) enum Act {
     Show(u64),
-    Close(u64),
-    CloseOthers(u64),
-    CloseAll,
+    Close(Vec<u64>),
     Reveal(PathBuf),
     Move { dragged: u64, neighbor: u64 },
+}
+
+impl Act {
+    // The bar is drawn before these actions run. Later arrivals aren't part of this request.
+    fn close_group(tabs: &[TabInfo], keep: Option<u64>) -> Self {
+        Self::Close(tabs.iter().map(|tab| tab.id).filter(|&id| Some(id) != keep).collect())
+    }
 }
 
 /// `name` in one line no wider than `width`, cut with an ellipsis.
@@ -878,7 +878,7 @@ pub(crate) fn bar(app: &mut App, ui: &mut egui::Ui) -> Vec<Act> {
             }
             // What it does.
             if close.clicked() || resp.clicked_by(egui::PointerButton::Middle) {
-                acts.push(Act::Close(t.id));
+                acts.push(Act::Close(vec![t.id]));
             } else if resp.clicked() {
                 acts.push(Act::Show(t.id));
             }
@@ -903,13 +903,13 @@ pub(crate) fn bar(app: &mut App, ui: &mut egui::Ui) -> Vec<Act> {
                     hit
                 };
                 if item(ui, true, tr!("Close")) {
-                    acts.push(Act::Close(t.id));
+                    acts.push(Act::Close(vec![t.id]));
                 }
                 if item(ui, tabs.len() > 1, tr!("Close Others")) {
-                    acts.push(Act::CloseOthers(t.id));
+                    acts.push(Act::close_group(&tabs, Some(t.id)));
                 }
                 if item(ui, true, tr!("Close All")) {
-                    acts.push(Act::CloseAll);
+                    acts.push(Act::close_group(&tabs, None));
                 }
                 ui.separator();
                 // Only a file that is somewhere can be shown there.
@@ -947,9 +947,7 @@ pub(crate) fn apply_bar_actions(app: &mut App, ctx: &egui::Context, acts: Vec<Ac
             Act::Show(id) => {
                 activate_id(app, id);
             }
-            Act::Close(id) => close(app, vec![id]),
-            Act::CloseOthers(id) => close_others(app, id),
-            Act::CloseAll => close_all(app),
+            Act::Close(ids) => close(app, ids),
             Act::Move { dragged, neighbor } => {
                 if let (Some(from), Some(to)) = (app.tabs.index_of(dragged), app.tabs.index_of(neighbor)) {
                     move_tab(app, from, to);

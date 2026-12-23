@@ -516,6 +516,27 @@ fn tabs_are_clicked_closed_with_the_middle_button_and_switched_with_the_keys() {
 }
 
 #[test]
+fn deferred_bulk_close_spares_documents_opened_later() {
+    for others in [false, true] {
+        let (ctx, mut app) = app();
+        three(&mut app);
+        let tabs = infos(&app);
+        let keep = tabs[0].id;
+        let queued = Act::close_group(&tabs, others.then_some(keep));
+        app.perform("file.new", json!({"width": 900, "height": 600}));
+        let later = app.tabs.active_id();
+        let document = app.s.doc.clone();
+        apply_bar_actions(&mut app, &ctx, vec![queued]);
+        tick(&mut app, &ctx);
+        let remaining: Vec<_> = infos(&app).iter().map(|tab| tab.id).collect();
+        assert_eq!(remaining, if others { vec![keep, later] } else { vec![later] });
+        // Closing the last tab leaves a blank placeholder with the same ID.
+        assert_eq!(app.tabs.active_id(), later);
+        assert_eq!(app.s.doc, document);
+    }
+}
+
+#[test]
 fn deferred_tab_moves_follow_document_ids_after_a_close() {
     for closed in 0..3 {
         let (ctx, mut app) = app();

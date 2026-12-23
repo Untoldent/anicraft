@@ -373,6 +373,8 @@ pub fn edit_bar(app: &mut App, ui: &mut egui::Ui) {
                 ui.label(text(Type::Body, name.clone()).strong());
             } else {
                 let link = ui.link(text(Type::Body, name.clone())).on_hover_text(tr!("Back to this symbol"));
+                #[cfg(test)]
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("test_crumb_link"), link.id));
                 if link.gained_focus() {
                     link.scroll_to_me(None);
                 }
@@ -387,7 +389,9 @@ pub fn edit_bar(app: &mut App, ui: &mut egui::Ui) {
         }
         ui.label(text(Type::Caption, "›"));
         let layer = app.s.active_layer().map_or("—".to_string(), |l| l.name.clone());
-        ui.label(text(Type::Body, layer).color(T.text_dim));
+        let _last = ui.label(text(Type::Body, layer).color(T.text_dim));
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("test_last_crumb"), (_last.rect, ui.clip_rect())));
     };
     let view_controls = |app: &mut App, ui: &mut egui::Ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -466,12 +470,18 @@ pub fn edit_bar(app: &mut App, ui: &mut egui::Ui) {
         + button_width(ZOOM_MENU_LABEL)
         + ZOOM_WIDTH + crate::theme::TARGET + 4.0 // Clip button, sized by timeline::icon_button.
         + 3.0 * spacing.item_spacing.x;
-    // The Stage header stays one row high. Use the same sideways overflow as other toolbars.
+    // Reserve the controls first. Even on a very narrow Stage, leave room to
+    // scroll each group independently without moving the other one off screen.
+    let available = (ui.available_width() - spacing.item_spacing.x).max(0.0);
+    let crumb_width = (available - view_width).max((2.0 * crate::theme::TARGET).min(available * 0.5));
     crate::theme::toolbar_scroll_bars(ui);
-    egui::ScrollArea::horizontal().id_salt("stage_edit_overflow").min_scrolled_width(0.0).show(ui, |ui| {
-        ui.horizontal_centered(|ui| {
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+    ui.horizontal_centered(|ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        let strip = || egui::ScrollArea::horizontal().min_scrolled_width(0.0).auto_shrink([false, false]);
+        strip().id_salt("stage_edit_overflow").max_width(crumb_width).show(ui, |ui| {
             breadcrumbs(app, ui);
+        });
+        strip().id_salt("stage_view_overflow").show(ui, |ui| {
             ui.set_min_width(view_width);
             view_controls(app, ui);
         });
