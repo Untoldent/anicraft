@@ -4189,6 +4189,9 @@ impl App {
         if crate::array_panel::blocked_command(self, id) {
             return;
         }
+        if id == "file.import" && !crate::menus::enabled(self, id) {
+            return;
+        }
         // Ctrl+X/C/V act on frames when the timeline was used last and has frames to act on
         // (Animate's Ctrl+Alt+X/C/V work anywhere).
         let id: &'static str = match id {
@@ -5924,6 +5927,31 @@ fn picker_params(cmd: &str, key: &str, value: &str) -> Value {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod file_dialog_tests {
     use super::*;
+
+    #[test]
+    fn layer_lock_gates_stage_import_menu_and_shortcut() {
+        let ctx = egui::Context::default();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some("unused.png".into()));
+        app.shot = None;
+        app.prefs.native_dialogs = true;
+        for locked in [true, false] {
+            app.run("layer.toggle_lock", json!({})).unwrap();
+            assert_eq!(crate::menus::enabled(&app, "file.import"), !locked);
+            assert!(crate::menus::enabled(&app, "file.import_to_library"));
+            let modifiers = Modifiers { ctrl: true, command: true, ..Default::default() };
+            let input = egui::RawInput {
+                events: vec![
+                    egui::Event::ModifiersChanged(modifiers),
+                    egui::Event::Key { key: Key::R, physical_key: None, pressed: true, repeat: false, modifiers },
+                ],
+                ..Default::default()
+            };
+            ctx.run_ui(input, |_| app.handle_shortcuts(&ctx)).textures_delta.clear();
+            assert_eq!(app.file_request.take().map(|r| r.0), (!locked).then_some("file.import"));
+            app.invoke("file.import_to_library");
+            assert_eq!(app.file_request.take().map(|r| r.0), Some("file.import_to_library"));
+        }
+    }
 
     #[test]
     fn picker_targets_active_layer_only_for_stage_bitmaps() {
