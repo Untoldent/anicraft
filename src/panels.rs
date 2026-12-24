@@ -1937,7 +1937,7 @@ fn symbol_type_row(app: &mut App, ui: &mut egui::Ui, symbol: anicraft_engine::do
 fn swap_row(app: &mut App, ui: &mut egui::Ui, current: anicraft_engine::doc::SymbolId, mixed_symbol: bool) {
     let mut choices: Vec<(anicraft_engine::doc::SymbolId, String)> = app.s.doc.library.iter().map(|x| (x.id, app.s.doc.entry_path(anicraft_engine::doc::LibraryEntry::Item(LibraryItem::Symbol(x.id))))).collect();
     choices.sort_by_key(|(_, p)| p.to_lowercase());
-    ui.horizontal_wrapped(|ui| {
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), ui.spacing().interact_size.y), egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.menu_button(tr!("Swap…"), |ui| {
             egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                 for (id, path) in &choices {
@@ -3998,10 +3998,19 @@ mod tests {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(230.0, 2400.0))),
                 ..Default::default()
             };
-            let mut out = ctx.run_ui(raw, |ui| properties(app, ui));
+            let mut right = 0.0;
+            let mut out = ctx.run_ui(raw, |ui| {
+                right = ui.available_rect_before_wrap().right();
+                properties(app, ui);
+            });
             out.textures_delta.clear();
             // AccessKit updates are keyed by widget ID. Compare visual reading order.
-            let mut controls: Vec<_> = out.platform_output.accesskit_update.unwrap().nodes.into_iter()
+            let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+            if let Some((_, swap)) = nodes.iter().find(|(_, node)| node.label() == Some("Swap Symbol")) {
+                assert!((swap.bounds().unwrap().x1 - f64::from(right)).abs() <= 1.0);
+                assert!(swap.supports_action(egui::accesskit::Action::Focus));
+            }
+            let mut controls: Vec<_> = nodes.into_iter()
                 .filter_map(|(_, node)| Some((node.bounds()?, node.label().or(node.value())?.to_owned())))
                 .collect();
             controls.sort_by(|(a, _), (b, _)| a.y0.total_cmp(&b.y0).then(a.x0.total_cmp(&b.x0)));
