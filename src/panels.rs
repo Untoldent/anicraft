@@ -938,11 +938,9 @@ pub(crate) fn properties(app: &mut App, ui: &mut egui::Ui) {
         {
             section(ui, "prop_primitive", Section::Rule, crate::i18n::t(crate::primitives::title(&p)), None, |ui| crate::primitives::selected_rows(app, ui, one.id, p));
         }
-        if header_actions {
-            ui.push_id("prop_selection", |ui| selection_props(app, ui, e, &sel, true, &mixed_values));
-        } else {
-            section(ui, "prop_selection", Section::Rule, &title, None, |ui| selection_props(app, ui, e, &sel, false, &mixed_values));
-        }
+        // The same section id either way, so its open state survives a change of selection. With
+        // header actions the instance header stays outside it, and its rows fold like any other.
+        section(ui, "prop_selection", Section::Rule, &title, None, |ui| selection_props(app, ui, e, &sel, header_actions, &mixed_values));
     } else if let Some((id, name)) = app.s.editing_symbol().and_then(|id| app.s.doc.symbol(id).map(|x| (id, x.name.clone()))) {
         // Inside a symbol, nothing selected: the symbol's own settings (ADR 0055).
         section(ui, "prop_symbol", Section::Rule, &tr!("Symbol: {name}", name = name), None, |ui| scale_grid_props(app, ui, id, "open"));
@@ -4002,10 +4000,14 @@ mod tests {
     #[test]
     fn instance_properties_order_and_selection_actions() {
         fn labels(app: &mut App) -> Vec<String> {
+            nodes(app, 2400.0).into_iter().map(|(name, _, _)| name).collect()
+        }
+        // Each named control, its top edge and its role, on a panel `height` points high.
+        fn nodes(app: &mut App, height: f32) -> Vec<(String, f64, egui::accesskit::Role)> {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
             let raw = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(230.0, 2400.0))),
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(230.0, height))),
                 ..Default::default()
             };
             let mut right = 0.0;
@@ -4021,10 +4023,10 @@ mod tests {
                 assert!(swap.supports_action(egui::accesskit::Action::Focus));
             }
             let mut controls: Vec<_> = nodes.into_iter()
-                .filter_map(|(_, node)| Some((node.bounds()?, node.label().or(node.value())?.to_owned())))
+                .filter_map(|(_, node)| Some((node.bounds()?, node.label().or(node.value())?.to_owned(), node.role())))
                 .collect();
-            controls.sort_by(|(a, _), (b, _)| a.y0.total_cmp(&b.y0).then(a.x0.total_cmp(&b.x0)));
-            controls.into_iter().map(|(_, name)| name).collect()
+            controls.sort_by(|(a, _, _), (b, _, _)| a.y0.total_cmp(&b.y0).then(a.x0.total_cmp(&b.x0)));
+            controls.into_iter().map(|(rect, name, role)| (name, rect.y0, role)).collect()
         }
         for raw_first in [false, true] {
             let ctx = egui::Context::default();
@@ -4071,13 +4073,29 @@ mod tests {
             for hidden in ["Duplicate", "Delete", "Snap to objects"] {
                 assert!(!names.iter().any(|s| s == hidden), "{names:?}");
             }
+            // One instance beside artwork: its kind and symbol are the only ones compared, so no
+            // "mixed" marker shows beside Type, Swap or the other rows.
+            assert!(!names.iter().any(|s| s == "mixed"), "{names:?}");
+            // On a short panel (230 pt high) the header stays at the top, in reach, and the rows
+            // sit in their own section below it, which folds.
+            let short = nodes(&mut app, 230.0);
+            let top = |name: &str| short.iter().find(|(s, _, _)| s == name).unwrap_or_else(|| panic!("{name} missing at 230 pt: {short:?}")).1;
+            for shown in ["Symbol type", "Instance of: Sprite", "Swap Symbol", "Break Apart"] {
+                assert!(top(shown) < 230.0, "{shown} starts below the panel: {short:?}");
+            }
+            let section = short
+                .iter()
+                .find(|(_, _, role)| *role == egui::accesskit::Role::DisclosureTriangle)
+                .unwrap_or_else(|| panic!("no section header at 230 pt: {short:?}"));
+            assert!(section.1 > top("Break Apart"), "the rows must sit below the header: {short:?}");
             // Several instances beside the artwork: their name is "---", as for instances alone.
             app.s.select_only([artwork, instance, other]);
             let names = labels(&mut app);
             assert!(names.iter().any(|s| s == "Instance of: ---") && names.iter().any(|s| s == "Swap Symbol"), "{names:?}");
             assert!(!names.iter().any(|s| s == "Instance name" || s == "Instance of: Sprite"), "{names:?}");
             // A drawing object (non-mergeable) beside the instance, in both selection orders:
-            // the symbol name and Swap stay, with no Create Object or Break Apart offered.
+            // the symbol name and Swap stay, Break Apart is offered (the instance supports it),
+            // and no Create Object, since a drawing object has no raw shapes to merge.
             app.run("draw.rect", json!({"x":600,"y":0,"w":20,"h":20,"object":true})).unwrap();
             let object = app.s.selected_elements()[0].1.id;
             for order in [[object, instance], [instance, object]] {
