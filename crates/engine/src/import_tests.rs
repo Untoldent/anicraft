@@ -1,8 +1,12 @@
-//! Import to Stage of a bitmap onto the active layer at the playhead (the picker's
-//! `layer: active`): refused inside a motion tween, with nothing changed and no undo step.
+//! Import to Stage onto the active layer at the playhead (the picker's `layer: active`) inside a
+//! motion tween: a drawing that lands on the tween's own key (one layer, nothing masked: a bitmap,
+//! a plain SVG, a one-layer PSD) is refused with nothing changed and no undo step; a layered or
+//! masked drawing takes its folder and imports as usual.
 
 use super::*;
+use craft_psd::{LayerSpec, PixelData, PsdBuilder};
 use serde_json::json;
+use std::path::PathBuf;
 
 fn run(s: &mut Session, id: &str, p: Value) -> Value {
     match s.execute(id, &p) {
@@ -74,5 +78,80 @@ fn a_bitmap_imports_onto_the_active_layer_outside_the_tween_and_undoes_in_one_st
     assert_eq!(s.history_len(), history + 1, "one undo step for the import");
     run(&mut s, "edit.undo", json!({}));
     assert_eq!(s.doc, before);
+    std::fs::remove_file(path).unwrap();
+}
+
+/// A drawing file with `body` inside a 40 × 40 canvas.
+fn svg_file(tag: &str, body: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("anicraft-import-{tag}-{}.svg", std::process::id()));
+    std::fs::write(&path, format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">{body}</svg>"##)).unwrap();
+    path
+}
+
+/// A PSD with one layer, or two when `layers` is 2, on a 20 × 10 canvas.
+fn psd_file(tag: &str, layers: usize) -> PathBuf {
+    let mut b = PsdBuilder::new(20, 10);
+    b.push_layer(LayerSpec::new("Back", 0, 0, 4, 2, PixelData::Rgba8([255, 0, 0, 255].repeat(8))));
+    if layers == 2 {
+        b.push_layer(LayerSpec::new("Front", 6, 3, 2, 2, PixelData::Rgba8([0, 255, 0, 255].repeat(4))));
+    }
+    b.composite(PixelData::Rgba8([0, 0, 0, 0].repeat(200)));
+    let path = std::env::temp_dir().join(format!("anicraft-import-{tag}-{}.psd", std::process::id()));
+    std::fs::write(&path, b.to_bytes().unwrap_or_default()).unwrap();
+    path
+}
+
+const PLAIN: &str = r##"<rect width="20" height="20" fill="#0f0"/>"##;
+const MASKED: &str = r##"<clipPath id="c"><circle cx="20" cy="20" r="10"/></clipPath><rect width="40" height="40" fill="#0f0" clip-path="url(#c)"/>"##;
+
+#[test]
+fn a_one_layer_svg_is_refused_inside_a_tween_and_leaves_no_trace() {
+    let path = svg_file("plain-tween", PLAIN);
+    let mut s = tweened();
+    s.set_frame(5);
+    let before = s.doc.clone();
+    let history = s.history_len();
+    let err = s.execute("file.import", &json!({"path": path, "layer": "active"})).unwrap_err();
+    assert!(matches!(err, EngineError::State(ref m) if m.contains("motion tween")), "{err}");
+    assert!(s.doc == before, "no element or key was added");
+    assert_eq!(s.history_len(), history, "a refused import is not an undo step");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_one_layer_psd_is_refused_inside_a_tween_and_leaves_no_trace() {
+    let path = psd_file("one-layer-tween", 1);
+    let mut s = tweened();
+    s.set_frame(5);
+    let before = s.doc.clone();
+    let history = s.history_len();
+    let err = s.execute("file.import", &json!({"path": path, "layer": "active"})).unwrap_err();
+    assert!(matches!(err, EngineError::State(ref m) if m.contains("motion tween")), "{err}");
+    assert!(s.doc == before, "the bitmaps and ids the PSD read into the document are put back");
+    assert_eq!(s.history_len(), history, "a refused import is not an undo step");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_masked_svg_imports_its_folder_inside_a_tween() {
+    let path = svg_file("masked-tween", MASKED);
+    let mut s = tweened();
+    s.set_frame(5);
+    let layers = s.timeline().layers.len();
+    run(&mut s, "file.import", json!({"path": path, "layer": "active"}));
+    assert!(s.timeline().layers.len() > layers + 1, "the drawing's folder, mask and artwork are added");
+    assert!(s.timeline().layers.iter().any(|l| l.kind == anicraft_doc::LayerKind::Folder));
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_layered_psd_imports_its_folder_inside_a_tween() {
+    let path = psd_file("layered-tween", 2);
+    let mut s = tweened();
+    s.set_frame(5);
+    let layers = s.timeline().layers.len();
+    run(&mut s, "file.import", json!({"path": path, "layer": "active"}));
+    assert!(s.timeline().layers.len() > layers, "the PSD's layers are added in a folder");
+    assert!(s.timeline().layers.iter().any(|l| l.kind == anicraft_doc::LayerKind::Folder));
     std::fs::remove_file(path).unwrap();
 }

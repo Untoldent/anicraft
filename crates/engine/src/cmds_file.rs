@@ -423,11 +423,14 @@ pub(crate) fn import_to_stage(s: &mut Session, p: &Value) -> Result<Value> {
         Some("active") => true,
         Some(other) => return Err(EngineError::Param(format!("param 'layer' must be new or active, not '{other}'"))),
     };
-    // The active layer's keyframe at the playhead is a motion tween's own key inside the tween:
-    // its artwork is the tween's target, so a drawing put there would not stay where it was
-    // placed. Refused before anything is read or changed (nothing to undo, nothing to roll back).
-    if onto_active && s.active_layer().and_then(|l| l.keyframe_at(s.frame)).is_some_and(|k| k.motion.is_some() && k.start != s.frame) {
-        return Err(EngineError::State("the playhead is inside a motion tween, which can't take a new drawing: move the playhead out of the tween, or import to a new layer".into()));
+    // Inside a motion tween the active layer's keyframe is the tween's own key: a drawing put
+    // onto it would not stay where it was placed. Only a drawing that lands on that keyframe (one
+    // layer, nothing masked) is refused; a layered or masked drawing takes its folder instead.
+    let in_tween = onto_active && inside_motion_tween(s);
+    // A bitmap is always one unmasked layer, and reading it adds it to the document: refused here,
+    // before anything changes.
+    if in_tween && !matches!(ext.as_deref(), Some("svg" | "psd")) {
+        return Err(inside_tween_refusal());
     }
     let size = crate::vfs::len(&path)?;
     if size > MAX_IMPORT_BYTES {
@@ -440,6 +443,9 @@ pub(crate) fn import_to_stage(s: &mut Session, p: &Value) -> Result<Value> {
         mask: Option<anicraft_svg::ImportedMask>,
         elements: Vec<anicraft_svg::ImportedElement>,
     }
+    // Reading a PSD adds its bitmaps and ids to the document as it goes: kept, so a refusal below
+    // puts the document back as it was.
+    let mut kept_doc: Option<Document> = None;
     let (width, height, mut layers, bitmap, report_summary, skipped, missing_fonts) = if ext.as_deref() == Some("svg") {
         let drawing = anicraft_svg::import(&bytes).map_err(|e| EngineError::Format(format!("{}: {e}", path.display())))?;
         if drawing.is_empty() {
@@ -450,6 +456,7 @@ pub(crate) fn import_to_stage(s: &mut Session, p: &Value) -> Result<Value> {
         let mapped: Vec<StageLayer> = drawing.layers.into_iter().map(|l| StageLayer { name: None, visible: true, mask: l.mask, elements: l.elements }).collect();
         (w, h, mapped, None, summary, rpt.skipped, rpt.missing_fonts)
     } else if ext.as_deref() == Some("psd") {
+        kept_doc = in_tween.then(|| s.doc.clone());
         let psd = crate::psd::import(s, &path, &bytes)?;
         let summary = psd.report_summary();
         let mapped: Vec<StageLayer> = psd.layers.into_iter().map(|l| StageLayer { name: Some(l.name), visible: l.visible, mask: None, elements: vec![l.element] }).collect();
@@ -509,6 +516,12 @@ pub(crate) fn import_to_stage(s: &mut Session, p: &Value) -> Result<Value> {
     let texts = layers.iter().flat_map(|l| l.elements.iter()).filter(|e| matches!(e.kind, anicraft_doc::ElementKind::Text(_))).count();
     let count: usize = layers.iter().map(|l| l.elements.len()).sum();
     let masks = layers.iter().filter(|l| l.mask.is_some()).count();
+    if in_tween && layers.len() == 1 && masks == 0 {
+        if let Some(doc) = kept_doc.take() {
+            s.doc = doc;
+        }
+        return Err(inside_tween_refusal());
+    }
     let (layer_id, ids, made, folder) = if onto_active && layers.len() == 1 && masks == 0 {
         // Onto the active layer's keyframe at the playhead, as a drop on the stage puts it.
         let popped = layers.pop();
@@ -631,6 +644,15 @@ pub(crate) fn import_to_stage(s: &mut Session, p: &Value) -> Result<Value> {
         "skipped": skipped,
         "missing_fonts": missing_fonts,
     }))
+}
+
+/// Whether the playhead is inside a motion tween on the active layer, past the tween's first key.
+fn inside_motion_tween(s: &Session) -> bool {
+    s.active_layer().and_then(|l| l.keyframe_at(s.frame)).is_some_and(|k| k.motion.is_some() && k.start != s.frame)
+}
+
+fn inside_tween_refusal() -> EngineError {
+    EngineError::State("the playhead is inside a motion tween, which can't take a new drawing: move the playhead out of the tween, or import to a new layer".into())
 }
 
 /// A stage has whole-pixel edges. Round up so the imported drawing fits at its original scale.
