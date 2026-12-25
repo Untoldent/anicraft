@@ -4080,13 +4080,22 @@ mod tests {
             for order in [[object, instance], [instance, object]] {
                 app.s.select_only(order);
                 let names = labels(&mut app);
-                for shown in ["Mixed", "Symbol type", "Instance of: Sprite", "Swap Symbol", "Convert to Symbol"] {
+                for shown in ["Mixed", "Symbol type", "Instance name", "Instance of: Sprite", "Swap Symbol", "Convert to Symbol"] {
                     assert!(names.iter().any(|s| s == shown), "{names:?}");
                 }
                 for hidden in ["Create Object", "Break Apart"] {
                     assert!(!names.iter().any(|s| s == hidden), "{names:?}");
                 }
             }
+            // A Graphic instance beside the object: no Instance name row, name and Swap stay.
+            app.s.select_only([instance]);
+            app.run("symbol.set_kind", json!({"kind":"graphic"})).unwrap();
+            app.s.select_only([object, instance]);
+            let names = labels(&mut app);
+            assert!(names.iter().any(|s| s == "Instance of: Sprite") && names.iter().any(|s| s == "Swap Symbol"), "{names:?}");
+            assert!(!names.iter().any(|s| s == "Instance name"), "{names:?}");
+            app.s.select_only([instance]);
+            app.run("symbol.set_kind", json!({"kind":"button"})).unwrap();
             app.s.select_only([artwork]);
             assert!(labels(&mut app).iter().any(|s| s == "Break Apart"));
         }
