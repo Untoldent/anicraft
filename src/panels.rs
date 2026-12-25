@@ -4112,11 +4112,19 @@ mod tests {
                     found.sort_by(|(_, a), (_, b)| a.bounds().unwrap().y0.total_cmp(&b.bounds().unwrap().y0));
                     found.first().map(|(id, n)| (*id, n.bounds().unwrap().y0))
                 };
-                let shows = |nodes: &[(egui::accesskit::NodeId, Node)], name: &str| nodes.iter().any(|(_, n)| n.label() == Some(name));
+                // A plain label keeps its text as the AccessKit value (a Label role), a control as its label.
+                let text_of = |n: &Node| n.label().or(n.value()).map(str::to_owned);
+                let shows = |nodes: &[(egui::accesskit::NodeId, Node)], name: &str| nodes.iter().any(|(_, n)| text_of(n).as_deref() == Some(name));
+                let texts = |nodes: &[(egui::accesskit::NodeId, Node)]| nodes.iter().filter_map(|(_, n)| text_of(n)).collect::<Vec<_>>();
                 let rows = ["Instance of: Sprite", "Swap Symbol", "Break Apart"];
+                // Settle frames first: the panel's first pass may size its sections late.
+                for _ in 0..2 {
+                    frame(&mut app, Vec::new());
+                }
                 let open = frame(&mut app, Vec::new());
                 let (header, top_open) = headers(&open).expect("a section header at 230 pt");
-                assert!(rows.iter().all(|r| shows(&open, r)), "the rows show while open");
+                let missing: Vec<_> = rows.iter().filter(|r| !shows(&open, r)).collect();
+                assert!(missing.is_empty(), "rows missing while open: {missing:?}; shown: {:?}", texts(&open));
                 frame(&mut app, vec![press(header)]);
                 let closed = frame(&mut app, Vec::new());
                 let (same, top_closed) = headers(&closed).expect("the header stays after folding");
