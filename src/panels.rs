@@ -4086,9 +4086,7 @@ mod tests {
                 for shown in ["Mixed", "Symbol type", "Instance name", "Instance of: Sprite", "Swap Symbol", "Convert to Symbol", "Break Apart"] {
                     assert!(names.iter().any(|s| s == shown), "{names:?}");
                 }
-                for hidden in ["Create Object"] {
-                    assert!(!names.iter().any(|s| s == hidden), "{names:?}");
-                }
+                assert!(!names.iter().any(|s| s == "Create Object"), "{names:?}");
             }
             // A Graphic instance beside the object: no Instance name row, name and Swap stay.
             app.s.select_only([instance]);
