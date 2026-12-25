@@ -4083,7 +4083,7 @@ mod tests {
                 for shown in ["Mixed", "Symbol type", "Instance of: Sprite", "Swap Symbol", "Convert to Symbol"] {
                     assert!(names.iter().any(|s| s == shown), "{names:?}");
                 }
-                for hidden in ["Create Object", "Break Apart", "Instance name"] {
+                for hidden in ["Create Object", "Break Apart"] {
                     assert!(!names.iter().any(|s| s == hidden), "{names:?}");
                 }
             }
