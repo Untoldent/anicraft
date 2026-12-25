@@ -4088,6 +4088,44 @@ mod tests {
                 .find(|(_, _, role)| *role == egui::accesskit::Role::DisclosureTriangle)
                 .unwrap_or_else(|| panic!("no section header at 230 pt: {short:?}"));
             assert!(section.1 > top("Break Apart"), "the rows must sit below the header: {short:?}");
+            // Activating that header folds its rows away while the headers stay in place, and a
+            // second activation brings them back. One context across frames keeps the open state.
+            {
+                use egui::Event;
+                use egui::accesskit::{Action, ActionRequest, Node, Role, TreeId};
+                let folding = egui::Context::default();
+                folding.enable_accesskit();
+                let mut last = Vec::new();
+                let mut frame = |app: &mut App, events: Vec<Event>| {
+                    let raw =
+                        egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(230.0, 230.0))), events, ..Default::default() };
+                    let mut out = folding.run_ui(raw, |ui| properties(app, ui));
+                    out.textures_delta.clear();
+                    if let Some(update) = out.platform_output.accesskit_update {
+                        last = update.nodes;
+                    }
+                    last.clone()
+                };
+                let press = |target: egui::accesskit::NodeId| Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node: target, data: None });
+                let headers = |nodes: &[(egui::accesskit::NodeId, Node)]| {
+                    let mut found: Vec<_> = nodes.iter().filter(|(_, n)| n.role() == Role::DisclosureTriangle && n.bounds().is_some()).collect();
+                    found.sort_by(|(_, a), (_, b)| a.bounds().unwrap().y0.total_cmp(&b.bounds().unwrap().y0));
+                    found.first().map(|(id, n)| (*id, n.bounds().unwrap().y0))
+                };
+                let shows = |nodes: &[(egui::accesskit::NodeId, Node)], name: &str| nodes.iter().any(|(_, n)| n.label() == Some(name));
+                let rows = ["Instance of: Sprite", "Swap Symbol", "Break Apart"];
+                let open = frame(&mut app, Vec::new());
+                let (header, top_open) = headers(&open).expect("a section header at 230 pt");
+                assert!(rows.iter().all(|r| shows(&open, r)), "the rows show while open");
+                frame(&mut app, vec![press(header)]);
+                let closed = frame(&mut app, Vec::new());
+                let (same, top_closed) = headers(&closed).expect("the header stays after folding");
+                assert!(same == header && top_closed == top_open, "the header stays in place when folded: {top_open} → {top_closed}");
+                assert!(rows.iter().all(|r| !shows(&closed, r)), "folding hides the rows");
+                frame(&mut app, vec![press(header)]);
+                let reopened = frame(&mut app, Vec::new());
+                assert!(rows.iter().all(|r| shows(&reopened, r)), "a second press brings the rows back");
+            }
             // Several instances beside the artwork: their name is "---", as for instances alone.
             app.s.select_only([artwork, instance, other]);
             let names = labels(&mut app);
