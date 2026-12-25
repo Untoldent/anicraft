@@ -418,6 +418,17 @@ pub(crate) fn import_to_stage(s: &mut Session, p: &Value) -> Result<Value> {
     if !matches!(ext.as_deref(), Some("svg" | "psd")) && !is_image(&path) {
         return Err(EngineError::Param("Import to Stage reads SVG drawings, PNG, JPEG, BMP, WebP, GIF or PSD images, and WAV, Ogg Vorbis or MP3 sounds".into()));
     }
+    let onto_active = match opt_str(p, "layer")? {
+        None | Some("new") => false,
+        Some("active") => true,
+        Some(other) => return Err(EngineError::Param(format!("param 'layer' must be new or active, not '{other}'"))),
+    };
+    // The active layer's keyframe at the playhead is a motion tween's own key inside the tween:
+    // its artwork is the tween's target, so a drawing put there would not stay where it was
+    // placed. Refused before anything is read or changed (nothing to undo, nothing to roll back).
+    if onto_active && s.active_layer().and_then(|l| l.keyframe_at(s.frame)).is_some_and(|k| k.motion.is_some() && k.start != s.frame) {
+        return Err(EngineError::State("the playhead is inside a motion tween, which can't take a new drawing: move the playhead out of the tween, or import to a new layer".into()));
+    }
     let size = crate::vfs::len(&path)?;
     if size > MAX_IMPORT_BYTES {
         return Err(EngineError::Format(format!("{} is too large to import", path.display())));
@@ -473,11 +484,6 @@ pub(crate) fn import_to_stage(s: &mut Session, p: &Value) -> Result<Value> {
     let y = match opt_f32(p, "cy")? {
         Some(cy) => cy - height * 0.5,
         None => opt_f32(p, "y")?.unwrap_or(default_y),
-    };
-    let onto_active = match opt_str(p, "layer")? {
-        None | Some("new") => false,
-        Some("active") => true,
-        Some(other) => return Err(EngineError::Param(format!("param 'layer' must be new or active, not '{other}'"))),
     };
     if !(x.is_finite() && y.is_finite()) {
         return Err(EngineError::Param("'x' and 'y' must be numbers".into()));

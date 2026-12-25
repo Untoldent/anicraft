@@ -1614,6 +1614,8 @@ mod scale_grid_tests;
 #[cfg(test)]
 mod drop_tests;
 #[cfg(test)]
+mod import_tests;
+#[cfg(test)]
 mod template_tests;
 #[cfg(test)]
 mod timeline_drop_tests;
