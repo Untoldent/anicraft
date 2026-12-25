@@ -4107,32 +4107,54 @@ mod tests {
                     last.clone()
                 };
                 let press = |target: egui::accesskit::NodeId| Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node: target, data: None });
-                let headers = |nodes: &[(egui::accesskit::NodeId, Node)]| {
-                    let mut found: Vec<_> = nodes.iter().filter(|(_, n)| n.role() == Role::DisclosureTriangle && n.bounds().is_some()).collect();
-                    found.sort_by(|(_, a), (_, b)| a.bounds().unwrap().y0.total_cmp(&b.bounds().unwrap().y0));
-                    found.first().map(|(id, n)| (*id, n.bounds().unwrap().y0))
+                // The section header is the first disclosure triangle below Break Apart: the
+                // instance header above it has none.
+                let headers = |nodes: &[(egui::accesskit::NodeId, Node)], below: f64| {
+                    let mut found: Vec<_> = nodes
+                        .iter()
+                        .filter(|(_, n)| n.role() == Role::DisclosureTriangle)
+                        .filter_map(|(id, n)| Some((*id, n.bounds()?.y0)))
+                        .filter(|(_, y)| *y > below)
+                        .collect();
+                    found.sort_by(|(_, a), (_, b)| a.total_cmp(b));
+                    found.first().copied()
                 };
                 // A plain label keeps its text as the AccessKit value (a Label role), a control as its label.
                 let text_of = |n: &Node| n.label().or(n.value()).map(str::to_owned);
                 let shows = |nodes: &[(egui::accesskit::NodeId, Node)], name: &str| nodes.iter().any(|(_, n)| text_of(n).as_deref() == Some(name));
+                let y_of = |nodes: &[(egui::accesskit::NodeId, Node)], name: &str| {
+                    nodes.iter().find(|(_, n)| text_of(n).as_deref() == Some(name)).and_then(|(_, n)| n.bounds()).map(|b| b.y0)
+                };
                 let texts = |nodes: &[(egui::accesskit::NodeId, Node)]| nodes.iter().filter_map(|(_, n)| text_of(n)).collect::<Vec<_>>();
-                let rows = ["Instance of: Sprite", "Swap Symbol", "Break Apart"];
+                // Instance rows sit above the section header and stay while it folds; the
+                // selection's own rows sit inside the section and fold with it.
+                let outside = ["Instance of: Sprite", "Swap Symbol", "Break Apart"];
+                let inside = ["Position X", "Position Y"];
                 // Settle frames first: the panel's first pass may size its sections late.
                 for _ in 0..2 {
                     frame(&mut app, Vec::new());
                 }
                 let open = frame(&mut app, Vec::new());
-                let (header, top_open) = headers(&open).expect("a section header at 230 pt");
-                let missing: Vec<_> = rows.iter().filter(|r| !shows(&open, r)).collect();
+                let below = y_of(&open, "Break Apart").unwrap_or_else(|| panic!("Break Apart missing at 230 pt; shown: {:?}", texts(&open)));
+                let (header, top_open) =
+                    headers(&open, below).unwrap_or_else(|| panic!("no section header below Break Apart; shown: {:?}", texts(&open)));
+                let missing: Vec<_> = inside.iter().chain(outside.iter()).filter(|r| !shows(&open, r)).collect();
                 assert!(missing.is_empty(), "rows missing while open: {missing:?}; shown: {:?}", texts(&open));
+                let inside_open = inside.iter().all(|r| y_of(&open, r).is_some_and(|y| y > top_open));
+                assert!(inside_open, "Position X and Y must sit below the header: {:?}; shown: {:?}", top_open, texts(&open));
                 frame(&mut app, vec![press(header)]);
                 let closed = frame(&mut app, Vec::new());
-                let (same, top_closed) = headers(&closed).expect("the header stays after folding");
+                let (same, top_closed) =
+                    headers(&closed, below).unwrap_or_else(|| panic!("the header stays after folding; shown: {:?}", texts(&closed)));
                 assert!(same == header && top_closed == top_open, "the header stays in place when folded: {top_open} → {top_closed}");
-                assert!(rows.iter().all(|r| !shows(&closed, r)), "folding hides the rows");
+                let still_inside: Vec<_> = inside.iter().filter(|r| shows(&closed, r)).collect();
+                assert!(still_inside.is_empty(), "folding hides the rows: {still_inside:?}; shown: {:?}", texts(&closed));
+                let gone_outside: Vec<_> = outside.iter().filter(|r| !shows(&closed, r)).collect();
+                assert!(gone_outside.is_empty(), "rows above the header stay while folded: {gone_outside:?}; shown: {:?}", texts(&closed));
                 frame(&mut app, vec![press(header)]);
                 let reopened = frame(&mut app, Vec::new());
-                assert!(rows.iter().all(|r| shows(&reopened, r)), "a second press brings the rows back");
+                let back: Vec<_> = inside.iter().filter(|r| !shows(&reopened, r)).collect();
+                assert!(back.is_empty(), "a second press brings the rows back: {back:?}; shown: {:?}", texts(&reopened));
             }
             // Several instances beside the artwork: their name is "---", as for instances alone.
             app.s.select_only([artwork, instance, other]);
