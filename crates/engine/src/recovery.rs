@@ -158,12 +158,33 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
             f.write_all(bytes)?;
             f.sync_all()?;
         }
+        injected_failure(path)?;
         std::fs::rename(&tmp, path)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     Ok(result?)
+}
+
+/// The path whose next [`write_atomic`] fails after its temp file is written, before the rename.
+#[cfg(test)]
+static FAIL_NEXT_WRITE_TO: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Test-only: fails once, for `path` only, so the write error path runs deterministically.
+#[cfg(test)]
+fn injected_failure(path: &Path) -> std::io::Result<()> {
+    let mut slot = FAIL_NEXT_WRITE_TO.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if slot.as_deref() == Some(path) {
+        *slot = None;
+        return Err(std::io::Error::other("injected test failure"));
+    }
+    Ok(())
+}
+
+#[cfg(not(test))]
+fn injected_failure(_path: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// Same file, after resolving links and `..` where the file exists.
@@ -1021,13 +1042,12 @@ mod tests {
         let (first, available) = saver.checkpoint(&earlier, None).unwrap().flush_for_restart();
         assert!(first.is_ok() && available);
 
-        let blocked = file(&dir, &id, "anicraft.tmp");
-        std::fs::create_dir(&blocked).unwrap();
+        // The document write fails after its temp file is written, before the rename.
+        *FAIL_NEXT_WRITE_TO.lock().unwrap() = Some(document_path(&dir, &id));
         let (update, available) = saver.checkpoint(&latest, None).unwrap().flush_for_restart();
         assert!(update.is_err() && available);
         assert_eq!(format::load(&document_path(&dir, &id)).unwrap(), earlier);
         assert!(file(&dir, &id, "json").is_file());
-        std::fs::remove_dir(&blocked).unwrap();
 
         let original = dir.join("saved.anicraft");
         format::save(&earlier, &original).unwrap();
