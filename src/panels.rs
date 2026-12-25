@@ -860,8 +860,10 @@ pub(crate) fn properties(app: &mut App, ui: &mut egui::Ui) {
     // Share the same mixed-value comparisons across the header and the remaining rows.
     let mixed_values = crate::mixed::of(&app.s.doc, &sel);
     let instances = !sel.is_empty() && sel.iter().all(|e| matches!(e.kind, ElementKind::Symbol { .. }));
+    // Any artwork beside an instance counts, mergeable or a drawing object: the instance rows
+    // must not vanish because the shape beside them does not merge.
     let mixed_art = sel.iter().any(|e| matches!(e.kind, ElementKind::Symbol { .. }))
-        && sel.iter().any(|e| matches!(&e.kind, ElementKind::Shape(shape) if shape.merge));
+        && sel.iter().any(|e| !matches!(e.kind, ElementKind::Symbol { .. }));
     let layers = app.s.selected_layers();
     let posed = !layers.is_empty() && layers.iter().all(|id| app.s.timeline().layer(*id).is_some_and(|l| l.kind == anicraft_engine::doc::LayerKind::Armature));
     let header_actions = (instances || mixed_art) && !posed;
@@ -4071,6 +4073,20 @@ mod tests {
             let names = labels(&mut app);
             assert!(names.iter().any(|s| s == "Instance of: ---") && names.iter().any(|s| s == "Swap Symbol"), "{names:?}");
             assert!(!names.iter().any(|s| s == "Instance name" || s == "Instance of: Sprite"), "{names:?}");
+            // A drawing object (non-mergeable) beside the instance, in both selection orders:
+            // the symbol name and Swap stay, with no Create Object or Break Apart offered.
+            app.run("draw.rect", json!({"x":600,"y":0,"w":20,"h":20,"object":true})).unwrap();
+            let object = app.s.selected_elements()[0].1.id;
+            for order in [[object, instance], [instance, object]] {
+                app.s.select_only(order);
+                let names = labels(&mut app);
+                for shown in ["Mixed", "Symbol type", "Instance of: Sprite", "Swap Symbol", "Convert to Symbol"] {
+                    assert!(names.iter().any(|s| s == shown), "{names:?}");
+                }
+                for hidden in ["Create Object", "Break Apart", "Instance name"] {
+                    assert!(!names.iter().any(|s| s == hidden), "{names:?}");
+                }
+            }
             app.s.select_only([artwork]);
             assert!(labels(&mut app).iter().any(|s| s == "Break Apart"));
         }
