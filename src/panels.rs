@@ -880,7 +880,7 @@ pub(crate) fn properties(app: &mut App, ui: &mut egui::Ui) {
                 instance_header(app, ui, first, instance_count > 1, &mixed_values);
             }
             ui.separator();
-            selection_actions(app, ui, &sel, mixed_art);
+            selection_actions(app, ui, &sel);
             ui.separator();
         });
     }
@@ -1306,7 +1306,7 @@ fn colour_effect_rows(app: &mut App, ui: &mut egui::Ui, fx: &ColorEffect, m: cra
     }
 }
 
-fn selection_actions(app: &mut App, ui: &mut egui::Ui, all: &[std::sync::Arc<anicraft_engine::doc::Element>], mixed_art: bool) {
+fn selection_actions(app: &mut App, ui: &mut egui::Ui, all: &[std::sync::Arc<anicraft_engine::doc::Element>]) {
     ui.horizontal_wrapped(|ui| {
         if all.iter().any(|el| matches!(&el.kind, ElementKind::Shape(sh) if sh.merge))
             && ui.button(tr!("Create Object")).on_hover_text(tr!("Turn the selected raw shapes into a drawing object")).clicked()
@@ -1316,7 +1316,10 @@ fn selection_actions(app: &mut App, ui: &mut egui::Ui, all: &[std::sync::Arc<ani
         if ui.button(tr!("Convert to Symbol")).clicked() {
             app.invoke("modify.convert_to_symbol");
         }
-        if !mixed_art && ui.button(tr!("Break Apart")).clicked() {
+        // Break Apart stays wherever the selection supports it, mixed selections included:
+        // instances, groups, text and drawing objects all break apart in place.
+        let breakable = all.iter().any(|el| !matches!(&el.kind, ElementKind::Shape(sh) if sh.merge));
+        if breakable && ui.button(tr!("Break Apart")).clicked() {
             app.invoke("modify.break_apart");
         }
     });
@@ -1661,7 +1664,7 @@ fn selection_props(app: &mut App, ui: &mut egui::Ui, e: &anicraft_engine::doc::E
         }
         ui.add_space(6.0);
         if !header_actions {
-            selection_actions(app, ui, all, false);
+            selection_actions(app, ui, all);
         }
     }
 }
@@ -4059,13 +4062,13 @@ mod tests {
             let artwork = first.unwrap_or_else(|| raw(&mut app));
             app.s.select_only([artwork, instance]);
             let names = labels(&mut app);
-            for shown in ["Mixed", "Symbol type", "Instance of: Sprite", "Swap Symbol", "Create Object", "Convert to Symbol"] {
+            for shown in ["Mixed", "Symbol type", "Instance of: Sprite", "Swap Symbol", "Create Object", "Convert to Symbol", "Break Apart"] {
                 assert!(names.iter().any(|s| s == shown), "{names:?}");
             }
             let index = |name| names.iter().position(|s| s == name).unwrap_or_else(|| panic!("{name} missing: {names:?}"));
             assert!(index("Mixed") < index("Symbol type") && index("Symbol type") < index("Instance of: Sprite"), "{names:?}");
             assert!(index("Instance of: Sprite") < index("Swap Symbol") && index("Swap Symbol") < index("Create Object"), "{names:?}");
-            for hidden in ["Break Apart", "Duplicate", "Delete", "Snap to objects"] {
+            for hidden in ["Duplicate", "Delete", "Snap to objects"] {
                 assert!(!names.iter().any(|s| s == hidden), "{names:?}");
             }
             // Several instances beside the artwork: their name is "---", as for instances alone.
@@ -4080,10 +4083,10 @@ mod tests {
             for order in [[object, instance], [instance, object]] {
                 app.s.select_only(order);
                 let names = labels(&mut app);
-                for shown in ["Mixed", "Symbol type", "Instance name", "Instance of: Sprite", "Swap Symbol", "Convert to Symbol"] {
+                for shown in ["Mixed", "Symbol type", "Instance name", "Instance of: Sprite", "Swap Symbol", "Convert to Symbol", "Break Apart"] {
                     assert!(names.iter().any(|s| s == shown), "{names:?}");
                 }
-                for hidden in ["Create Object", "Break Apart"] {
+                for hidden in ["Create Object"] {
                     assert!(!names.iter().any(|s| s == hidden), "{names:?}");
                 }
             }
@@ -4096,8 +4099,9 @@ mod tests {
             assert!(!names.iter().any(|s| s == "Instance name"), "{names:?}");
             app.s.select_only([instance]);
             app.run("symbol.set_kind", json!({"kind":"button"})).unwrap();
+            // Raw artwork alone supports no Break Apart, so it is not offered.
             app.s.select_only([artwork]);
-            assert!(labels(&mut app).iter().any(|s| s == "Break Apart"));
+            assert!(!labels(&mut app).iter().any(|s| s == "Break Apart"));
         }
     }
 
