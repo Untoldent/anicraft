@@ -866,11 +866,16 @@ pub(crate) fn properties(app: &mut App, ui: &mut egui::Ui) {
     let posed = !layers.is_empty() && layers.iter().all(|id| app.s.timeline().layer(*id).is_some_and(|l| l.kind == anicraft_engine::doc::LayerKind::Armature));
     let header_actions = (instances || mixed_art) && !posed;
     if header_actions {
+        // The instances' own rows (Type, name, Swap) stay in a mixed selection: they touch only
+        // the instances, so the artwork beside them is left as it is.
+        let first_instance = sel.iter().find(|e| matches!(e.kind, ElementKind::Symbol { .. }));
+        let instance_count = sel.iter().filter(|e| matches!(e.kind, ElementKind::Symbol { .. })).count();
         ui.push_id("prop_instance_header", |ui| {
             if mixed_art {
                 ui.label(text(Type::Heading, tr!("Mixed")));
-            } else {
-                instance_header(app, ui, &sel[0], sel.len() > 1, &mixed_values);
+            }
+            if let Some(first) = first_instance {
+                instance_header(app, ui, first, instance_count > 1, &mixed_values);
             }
             ui.separator();
             selection_actions(app, ui, &sel, mixed_art);
@@ -4052,12 +4057,20 @@ mod tests {
             let artwork = first.unwrap_or_else(|| raw(&mut app));
             app.s.select_only([artwork, instance]);
             let names = labels(&mut app);
-            for shown in ["Mixed", "Create Object", "Convert to Symbol"] {
+            for shown in ["Mixed", "Symbol type", "Instance of: Sprite", "Swap Symbol", "Create Object", "Convert to Symbol"] {
                 assert!(names.iter().any(|s| s == shown), "{names:?}");
             }
-            for hidden in ["Swap Symbol", "Break Apart", "Duplicate", "Delete", "Snap to objects"] {
+            let index = |name| names.iter().position(|s| s == name).unwrap_or_else(|| panic!("{name} missing: {names:?}"));
+            assert!(index("Mixed") < index("Symbol type") && index("Symbol type") < index("Instance of: Sprite"), "{names:?}");
+            assert!(index("Instance of: Sprite") < index("Swap Symbol") && index("Swap Symbol") < index("Create Object"), "{names:?}");
+            for hidden in ["Break Apart", "Duplicate", "Delete", "Snap to objects"] {
                 assert!(!names.iter().any(|s| s == hidden), "{names:?}");
             }
+            // Several instances beside the artwork: their name is "---", as for instances alone.
+            app.s.select_only([artwork, instance, other]);
+            let names = labels(&mut app);
+            assert!(names.iter().any(|s| s == "Instance of: ---") && names.iter().any(|s| s == "Swap Symbol"), "{names:?}");
+            assert!(!names.iter().any(|s| s == "Instance name" || s == "Instance of: Sprite"), "{names:?}");
             app.s.select_only([artwork]);
             assert!(labels(&mut app).iter().any(|s| s == "Break Apart"));
         }
