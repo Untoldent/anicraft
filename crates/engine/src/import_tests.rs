@@ -62,7 +62,11 @@ fn a_bitmap_imports_onto_the_active_layer_outside_the_tween_and_undoes_in_one_st
     let mut s = tweened();
     s.set_frame(5);
     let layer = s.layer;
-    s.set_frame(12);
+    // The tween is one second long (the stage's fps, 24 here), not the 10 frames of its last key,
+    // so the first frame outside it is the keyframe's end.
+    let tween_end = s.active_layer().and_then(|l| l.keyframe_at(0)).map_or(0, |k| k.end());
+    s.set_frame(tween_end);
+    assert!(s.active_layer().and_then(|l| l.keyframe_at(s.frame)).is_none(), "the playhead is past the tween");
     let before = s.doc.clone();
     let history = s.history_len();
     run(&mut s, "file.import", json!({"path": path, "layer": "active"}));
