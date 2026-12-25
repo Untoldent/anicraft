@@ -832,7 +832,8 @@ mod tests {
         let saved = app.s.doc.clone();
         let id = app.recovery.doc.id().unwrap();
         // Block the first description write without leaving a description marker.
-        std::fs::create_dir(copies.join(format!("{id}.json.tmp"))).unwrap();
+        assert!(!copies.join(format!("{id}.json")).exists(), "no description exists before the blocked write");
+        std::fs::create_dir(copies.join(format!("{id}.json"))).unwrap();
         app.run("draw.rect", json!({"x": 10, "y": 15, "w": 20, "h": 25})).unwrap();
         let dirty = app.s.doc.clone();
 
@@ -843,7 +844,7 @@ mod tests {
         );
         assert_eq!(failures, 1);
         assert!(replacement.unwrap().is_empty(), "a usable checkpoint suppresses the saved-file fallback");
-        assert!(!copies.join(format!("{id}.json")).exists());
+        assert!(!copies.join(format!("{id}.json")).is_file(), "no description was written");
         assert_eq!(format::load(&recovery::document_path(&copies, &id)).unwrap(), dirty);
         assert!(recovery::is_live(&copies, &id));
         assert!(recovery::scan(&copies, None).is_empty());

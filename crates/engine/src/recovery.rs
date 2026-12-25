@@ -10,8 +10,8 @@
 //!   the lock when the process dies, however it dies, so "locked" means "alive" and an
 //!   unlockable-free file means "left behind by a session that didn't close cleanly".
 //!
-//! Writes are atomic: each file goes to `<name>.tmp`, is flushed to disk and renamed over the
-//! old one, so a crash mid-write leaves the previous autosave intact. Recovery files only ever
+//! Writes are atomic: each file goes to a new `<name>.<random>.tmp`, is flushed to disk and renamed
+//! over the old one, so a crash mid-write leaves the previous autosave intact. Recovery files only ever
 //! live in the recovery folder under a validated session id, and [`write`] refuses a target
 //! that is the user's own document, so autosave never writes over the user's file.
 //!
@@ -147,13 +147,14 @@ pub fn document_path(dir: &Path, id: &str) -> PathBuf {
 
 /// Writes `bytes` to `path` atomically: a temp file beside it, flushed to disk, renamed over it.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    // Unguessable and created exclusively, so a planted file or symlink can't redirect the write.
     let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
+    tmp.push(format!(".{}.tmp", crate::vfs::random_suffix()));
     let tmp = PathBuf::from(tmp);
     let result = (|| -> std::io::Result<()> {
         {
             // Closed before the rename (Windows can't rename an open file).
-            let mut f = File::create(&tmp)?;
+            let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
             f.write_all(bytes)?;
             f.sync_all()?;
         }
@@ -246,9 +247,20 @@ pub fn clear(dir: &Path, id: &str) -> Result<usize> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
         Err(error) => return Err(error.into()),
     };
-    for ext in ["json", "anicraft.tmp", "json.tmp"] {
-        if std::fs::remove_file(file(dir, id, ext)).is_ok() {
+    // Known names are removed directly, so they go even when the folder can't be listed. A
+    // NotFound is the normal case and is ignored, as elsewhere in this module.
+    for path in [file(dir, id, "json"), legacy_temp(dir, id, "anicraft"), legacy_temp(dir, id, "json")] {
+        if std::fs::remove_file(path).is_ok() {
             n += 1;
+        }
+    }
+    // Leftover randomized temp files of a write that never finished: only listing finds these
+    // (see `is_random_temp_of`).
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            if e.file_name().to_str().is_some_and(|name| is_random_temp_of(name, id)) && std::fs::remove_file(e.path()).is_ok() {
+                n += 1;
+            }
         }
     }
     Ok(n)
@@ -269,6 +281,24 @@ pub fn wait_for_release(dir: &Path, id: &str) -> Result<()> {
         Err(e) => return Err(e.into()),
     }
     Ok(())
+}
+
+/// The legacy temp name of session `id`'s file `ext`: `<id>.<ext>.tmp`.
+fn legacy_temp(dir: &Path, id: &str, ext: &str) -> PathBuf {
+    dir.join(format!("{id}.{ext}.tmp"))
+}
+
+/// Whether `name` is a randomized temp file of session `id`'s writes: `<id>.<ext>.<16 lowercase
+/// hex digits>.tmp` (what [`write_atomic`] makes), where `<ext>` is one of the session's two files.
+/// Anything else sharing the prefix, including the legacy name, is not matched here.
+fn is_random_temp_of(name: &str, id: &str) -> bool {
+    let Some(rest) = name.strip_prefix(id).and_then(|r| r.strip_prefix('.')) else { return false };
+    ["anicraft", "json"].iter().any(|ext| {
+        rest.strip_prefix(ext)
+            .and_then(|r| r.strip_prefix('.'))
+            .and_then(|r| r.strip_suffix(".tmp"))
+            .is_some_and(|hex| hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+    })
 }
 
 /// Whether session `id` is running: its lock file is locked by a live process.
@@ -687,7 +717,6 @@ mod tests {
         session.execute("doc.set_stage", &json!({"width": session.doc.stage.width + 1})).unwrap();
         session.execute("file.autosave", &json!({"dir": dir, "session": id})).unwrap();
         assert_eq!(read_meta(&dir, &id).original.as_deref(), Some(original.as_path()));
-        let earlier_description = std::fs::read(file(&dir, &id, "json")).unwrap();
 
         session.execute("file.save_as", &json!({"path": renamed})).unwrap();
         assert!(!session.is_dirty());
@@ -700,10 +729,18 @@ mod tests {
 
         session.execute("doc.set_stage", &json!({"width": session.doc.stage.width + 1})).unwrap();
         assert!(session.is_dirty());
-        let blocked = file(&dir, &id, "json.tmp");
+        // Writes go through a random temp file and rename it over the target, so a directory at
+        // the target is what makes the description write fail. The earlier description cannot
+        // survive beside that directory, so it is removed to make room.
+        let blocked = file(&dir, &id, "json");
         let expected_io = block_description.then(|| {
+            std::fs::remove_file(&blocked).unwrap();
             std::fs::create_dir(&blocked).unwrap();
-            File::create(&blocked).unwrap_err()
+            let probe = dir.join("probe.part");
+            File::create(&probe).unwrap();
+            let error = std::fs::rename(&probe, &blocked).unwrap_err();
+            std::fs::remove_file(&probe).unwrap();
+            error
         });
 
         // Model a busy writer: the real worker sees both jobs queued before reading either.
@@ -722,7 +759,7 @@ mod tests {
             let EngineError::Io(actual) = result.unwrap_err() else { panic!("expected the metadata write's I/O error") };
             assert_eq!(actual.kind(), expected.kind());
             assert_eq!(actual.raw_os_error(), expected.raw_os_error());
-            assert_eq!(std::fs::read(file(&dir, &id, "json")).unwrap(), earlier_description);
+            assert!(file(&dir, &id, "json").is_dir(), "the blocker still stands; no stale description was written");
         } else {
             result.unwrap();
         }
@@ -834,6 +871,59 @@ mod tests {
     }
 
     #[test]
+    fn write_atomic_ignores_a_planted_temp_file() {
+        let dir = tmp("planted");
+        std::fs::create_dir_all(&dir).unwrap();
+        let victim = dir.join("victim.txt");
+        std::fs::write(&victim, b"precious").unwrap();
+        let planted = dir.join("s1.anicraft.tmp");
+        std::fs::write(&planted, b"planted").unwrap();
+        write_atomic(&dir.join("s1.anicraft"), b"new").unwrap();
+        assert_eq!(std::fs::read(dir.join("s1.anicraft")).unwrap(), b"new");
+        assert_eq!(std::fs::read(&planted).unwrap(), b"planted");
+        assert_eq!(std::fs::read(&victim).unwrap(), b"precious");
+        // Clearing the session removes its leftover temp files: the legacy `<id>.<ext>.tmp` and
+        // the current `<id>.<ext>.<16 lowercase hex>.tmp`. Other files sharing the prefix stay.
+        let removed = [dir.join("s1.anicraft.0123456789abcdef.tmp"), dir.join("s1.json.0123456789abcdef.tmp"), dir.join("s1.json.tmp")];
+        let kept = [
+            dir.join("s1.notes.tmp"),
+            // Uppercase hex is not the writer's name; a different value, so this is a
+            // different file even where the filesystem folds case (Windows).
+            dir.join("s1.anicraft.ABCDEF0123456789.tmp"),
+            dir.join("s1.anicraft.0123456789abcdef0.tmp"),
+            dir.join("s1.anicraft.0123456789abcde.tmp"),
+            dir.join("s1.anicraft.0123.tmp"),
+            dir.join("s1.anicraft.0123456789abcdef.tmp.bak"),
+            dir.join("s1.json.bak.tmp"),
+            dir.join("s10.anicraft.tmp"),
+            dir.join("s10.json.0123456789abcdef.tmp"),
+            dir.join("s2.anicraft.0123456789abcdef.tmp"),
+        ];
+        for p in removed.iter().chain(&kept) {
+            std::fs::write(p, b"half").unwrap();
+        }
+        clear(&dir, "s1").unwrap();
+        assert!(removed.iter().all(|p| !p.exists()), "{removed:?}");
+        assert!(kept.iter().all(|p| p.exists()), "{kept:?}");
+        assert!(!planted.exists() && victim.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_removes_legacy_temp_names_directly_and_counts_them() {
+        let dir = tmp("legacy");
+        std::fs::create_dir_all(&dir).unwrap();
+        // Only the two legacy names exist: no randomized files for listing to find.
+        std::fs::write(dir.join("s1.anicraft.tmp"), b"half").unwrap();
+        std::fs::write(dir.join("s1.json.tmp"), b"half").unwrap();
+        assert_eq!(clear(&dir, "s1").unwrap(), 2);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        // A clear with nothing to remove removes nothing, and is not an error.
+        assert_eq!(clear(&dir, "s1").unwrap(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn never_writes_over_the_users_file() {
         let dir = tmp("own");
         std::fs::create_dir_all(&dir).unwrap();
@@ -881,10 +971,10 @@ mod tests {
         let saved = Document::default();
         format::save(&saved, &original).unwrap();
         let edited = sample::demo();
-        let blocked = file(&dir, &id, "json.tmp");
+        let blocked = file(&dir, &id, "json");
         std::fs::create_dir(&blocked).unwrap();
         assert!(write(&dir, &id, &edited, &RecoveryMeta::describe(&id, &edited, Some(&original))).is_err());
-        assert!(!file(&dir, &id, "json").exists());
+        assert!(!file(&dir, &id, "json").is_file(), "no description was written");
         assert_eq!(format::load(&document_path(&dir, &id)).unwrap(), edited);
         assert!(is_live(&dir, &id));
         assert!(scan(&dir, None).is_empty());

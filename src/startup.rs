@@ -755,10 +755,10 @@ mod tests {
                 described.checkpoint(&sample::demo(), None).unwrap().flush().unwrap();
                 let saver = Autosaver::start(SessionLock::acquire(&recovery).unwrap()).unwrap();
                 let id = saver.id();
-                std::fs::create_dir(recovery.join(format!("{id}.json.tmp"))).unwrap();
+                std::fs::create_dir(recovery.join(format!("{id}.json"))).unwrap();
                 let (result, available) = saver.checkpoint(&sample::demo(), None).unwrap().flush_for_restart();
                 assert!(result.is_err() && available);
-                assert!(!recovery.join(format!("{id}.json")).exists());
+                assert!(!recovery.join(format!("{id}.json")).is_file(), "no description was written");
                 assert_eq!(format::load(&recovery::document_path(&recovery, id)).unwrap(), sample::demo());
                 assert!(recovery::scan(&recovery, None).is_empty());
                 let _replacement = process("replacement", &root)
@@ -790,7 +790,7 @@ mod tests {
                     recovery::prune(&recovery);
                     let entries = recovery::scan(&recovery, None);
                     assert_eq!(entries.len(), 2);
-                    assert_eq!(entries.iter().filter(|entry| !recovery.join(format!("{}.json", entry.session)).exists()).count(), 1);
+                    assert_eq!(entries.iter().filter(|entry| !recovery.join(format!("{}.json", entry.session)).is_file()).count(), 1);
                     for entry in entries {
                         assert_eq!(recovery::find(&recovery, &entry.session).unwrap(), entry);
                         assert_eq!(recovery::load(&recovery, &entry.session).unwrap().0, sample::demo());
