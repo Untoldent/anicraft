@@ -462,17 +462,11 @@ fn move_point(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Param("a point to move is not on the active layer at this frame".into()));
     }
     let ids: Vec<ElementId> = moved.iter().copied().collect();
-    // An older drawing may have raw paint above an object. Correct the live
-    // preview too, since the Stage defers raw.merge until mouse-up. For a
-    // single command, merge in the original source runs before moving pieces.
+    // Preview and one-step edits use the same placement before planar occlusion.
+    // The original order only keeps newly adjacent source runs from coalescing.
+    merge::place_edited_raw(&mut kf.elements, &moved);
     if merge_after {
-        let map = remerge_mapped(s, &ids, Some(&moved))?;
-        if !map.gone.is_empty() {
-            moved = map.from.iter().filter(|(_, source)| moved.contains(source)).map(|(piece, _)| *piece).collect();
-        }
-        merge::place_edited_raw(&mut s.editable_keyframe()?.elements, &moved);
-    } else {
-        merge::place_edited_raw(&mut kf.elements, &moved);
+        remerge_mapped(s, &ids, Some(&els))?;
     }
     Ok(json!({
         "x": target.x, "y": target.y,
@@ -1116,7 +1110,7 @@ pub(crate) fn remerge_in_place_mapped(s: &mut Session, ids: &[ElementId]) -> Res
     remerge_mapped(s, ids, None)
 }
 
-fn remerge_mapped(s: &mut Session, ids: &[ElementId], moving: Option<&BTreeSet<ElementId>>) -> Result<RemergeMap> {
+fn remerge_mapped(s: &mut Session, ids: &[ElementId], original: Option<&[Arc<Element>]>) -> Result<RemergeMap> {
     if ids.is_empty() {
         return Ok(RemergeMap::default());
     }
@@ -1130,7 +1124,7 @@ fn remerge_mapped(s: &mut Session, ids: &[ElementId], moving: Option<&BTreeSet<E
     let here = s.layer;
     let parts: Vec<Part> = touching.iter().filter_map(|&i| existing.get(i)).map(|e| Part::Shape(e.as_ref(), s.selection.contains(here, e.id))).collect();
     // Too much to merge at once: the shapes stay as edited.
-    let Some(rm) = merge::remerge_edit(s, &existing, &touching, &parts, moving) else { return Ok(RemergeMap::default()) };
+    let Some(rm) = merge::remerge_edit(s, &existing, &touching, &parts, original) else { return Ok(RemergeMap::default()) };
     let gone: Vec<ElementId> = touching.iter().filter_map(|&i| existing.get(i)).map(|e| e.id).collect();
     let from: Vec<(ElementId, ElementId)> = rm.from.iter().filter_map(|&(piece, part)| touching.get(part).and_then(|&i| existing.get(i)).map(|e| (piece, e.id))).collect();
     merge::replace(s, &touching, rm.piece_runs, rm.out, None)?;

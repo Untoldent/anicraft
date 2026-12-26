@@ -123,26 +123,29 @@ pub(crate) fn merge_in_order_with_status(s: &mut Session, new: Vec<Element>, ord
         .map(|(i, _)| i)
         .collect();
     let old: Vec<&Element> = touching.iter().filter_map(|&i| existing.get(i).map(|e| e.as_ref())).collect();
+    let ceiling = raw_top(&existing);
+    let (old, above_objects) = old.split_at(touching.partition_point(|&i| i < ceiling));
     let is_line = |e: &&Element| mergeable(e).is_some_and(|sh| sh.fill.is_none());
     // Bottom to top, the new shapes marked (their pieces are selected).
-    let all: Vec<Part> = match order {
+    let mut all: Vec<Part> = match order {
         Order::Top => old.iter().map(|e| Part::Shape(e, false)).chain(new.iter().map(|e| Part::Shape(e, true))).collect(),
         Order::Behind => new.iter().map(|e| Part::Shape(e, true)).chain(old.iter().map(|e| Part::Shape(e, false))).collect(),
         Order::UnderLines => old.iter().filter(|e| !is_line(e)).map(|e| Part::Shape(e, false)).chain(new.iter().map(|e| Part::Shape(e, true))).chain(old.iter().filter(|e| is_line(e)).map(|e| Part::Shape(e, false))).collect(),
     };
+    // Legacy raw pieces above the object boundary will remain above incoming
+    // paint at replacement. Give them that same precedence during occlusion.
+    all.extend(above_objects.iter().map(|e| Part::Shape(e, false)));
     let Some(rm) = remerge_for_replace(s, &existing, &touching, &all, None, Some(order)) else {
         // Too much to merge at once: keep the new shapes whole, as objects.
         kept.extend(new.iter().map(|e| e.id));
-        let objects = new
-            .into_iter()
-            .map(|mut e| {
-                if let ElementKind::Shape(sh) = &mut e.kind {
-                    sh.merge = false;
-                }
-                e
-            })
-            .collect();
-        add_whole(s.editable_keyframe()?, objects, order);
+        let objects = new.into_iter().map(|mut e| {
+            if let ElementKind::Shape(sh) = &mut e.kind {
+                sh.merge = false;
+            }
+            Arc::new(e)
+        });
+        let at = if order == Order::Behind { 0 } else { ceiling };
+        s.editable_keyframe()?.elements.splice(at..at, objects);
         return Ok((kept, false));
     };
     replace(s, &touching, rm.piece_runs, rm.out, Some(order))?;
@@ -221,24 +224,24 @@ pub(crate) fn remerge_for_replace(
 /// On mouse-up the preview may have put previously separated sources next
 /// to each other. Allow a join only if they were adjacent before the drag too.
 /// The original positions affect style equality, never placement or occlusion.
-pub(crate) fn remerge_edit(s: &mut Session, existing: &[Arc<Element>], taken: &[usize], parts: &[Part], moving: Option<&std::collections::BTreeSet<ElementId>>) -> Option<Remerged> {
+pub(crate) fn remerge_edit(
+    s: &mut Session,
+    existing: &[Arc<Element>],
+    taken: &[usize],
+    parts: &[Part],
+    original: Option<&[Arc<Element>]>,
+) -> Option<Remerged> {
     let previous = s.gesture.as_ref().and_then(|g| {
         let doc = s.gesture_cut.as_ref().unwrap_or(&g.doc);
         let tl = crate::editing::edited(doc, s.scene, &s.editing);
-        Some(&tl.layer(s.layer)?.keyframe_at(s.frame)?.elements)
+        Some(tl.layer(s.layer)?.keyframe_at(s.frame)?.elements.as_slice())
     });
-    let before = previous.filter(|old| old.len() == existing.len() && taken.iter().any(|&i| old[i].id != existing[i].id));
-    let ceiling = moving.map_or(existing.len(), |_| raw_top(existing));
-    let lowers = |i: usize| i >= ceiling && moving.is_some_and(|ids| ids.contains(&existing[i].id));
-    if before.is_none() && !taken.iter().any(|&i| lowers(i)) {
+    let Some(before) = previous.or(original).filter(|old| old.len() == existing.len() && taken.iter().any(|&i| old[i].id != existing[i].id)) else {
         return remerge_for_replace(s, existing, taken, parts, None, None);
-    }
-    let positions: Option<HashMap<_, _>> = before.map(|els| els.iter().enumerate().map(|(i, e)| (e.id, i)).collect());
-    let adjacent = |a: &usize, b: &usize| {
-        lowers(*a) == lowers(*b) && positions.as_ref().is_none_or(|p| {
-            matches!((p.get(&existing[*a].id), p.get(&existing[*b].id)), (Some(i), Some(j)) if i + 1 == *j)
-        })
     };
+    let positions: HashMap<_, _> = before.iter().enumerate().map(|(i, e)| (e.id, i)).collect();
+    let adjacent =
+        |a: &usize, b: &usize| matches!((positions.get(&existing[*a].id), positions.get(&existing[*b].id)), (Some(i), Some(j)) if i + 1 == *j);
     let mut sources = HashMap::new();
     let mut destinations = Vec::new();
     for (run, indices) in taken.chunk_by(|a, b| *a + 1 == *b).enumerate() {

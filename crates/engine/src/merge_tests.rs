@@ -667,6 +667,135 @@ fn legacy_stacking_brush_at_exposed_end_keeps_stationary_stroke_above_the_object
 }
 
 #[test]
+fn planar_order_point_move_matches_drag_release() {
+    let mut results = Vec::new();
+    for drag in [true, false] {
+        let mut s = blank();
+        s.doc.stage.width = 80;
+        s.doc.stage.height = 40;
+        for (x, w, color, object) in [(8, 28, "#ff0000", false), (48, 20, "#0000ff", false), (0, 74, "#00ff00", true)] {
+            run(&mut s, "draw.rect", json!({"x":x,"y":4,"w":w,"h":30,"fill":color,"stroke":null,"object":object}));
+        }
+        s.editable_keyframe().unwrap().elements.rotate_right(1);
+        let before = s.doc.clone();
+        let sample = |s: &Session| anicraft_render::render_frame(&s.doc, 0, 1.0).unwrap().pixel(24, 10);
+        let red = sample(&s);
+        if drag {
+            s.begin_gesture("Move Points");
+        }
+        let moved = run(&mut s, "raw.move_point", json!({"x":48,"y":4,"to_x":12,"to_y":4,"merge":!drag}));
+        if drag {
+            run(&mut s, "raw.merge", json!({"ids":[moved["points"][0][0]]}));
+            s.end_gesture();
+        }
+        assert_eq!(sample(&s), red, "stationary red fill over the object, drag={drag}");
+        results.push(s.visible_elements().iter().map(|e| (e.kind.clone(), e.transform)).collect::<Vec<_>>());
+        check_planar_history(&mut s, &before);
+    }
+    assert!(results[0] == results[1], "committed geometry and stacking agree");
+}
+
+fn check_planar_history(s: &mut Session, before: &anicraft_doc::Document) {
+    let committed = s.doc.clone();
+    s.undo().unwrap();
+    assert!(&s.doc == before);
+    s.redo().unwrap();
+    assert!(s.doc == committed);
+}
+
+fn paint_across_legacy_line(float: bool) {
+    let mut s = blank();
+    s.doc.stage.width = 96;
+    s.doc.stage.height = 48;
+    run(&mut s, "draw.line", json!({"x0":8,"y0":20,"x1":64,"y1":20,"stroke":"#ff00ff","stroke_width":4}));
+    run(&mut s, "draw.rect", json!({"x":10,"y":4,"w":40,"h":34,"fill":"#00ff00","stroke":null,"object":true}));
+    s.editable_keyframe().unwrap().elements.swap(0, 1);
+    if float {
+        run(&mut s, "draw.rect", json!({"x":76,"y":8,"w":8,"h":24,"fill":"#0000ff","stroke":null}));
+    }
+    let before = s.doc.clone();
+    if float {
+        s.begin_gesture("Move");
+        run(&mut s, "element.translate", json!({"dx":-52,"dy":0}));
+        run(&mut s, "draw.float", json!({}));
+        s.end_gesture();
+        run(&mut s, "edit.deselect", json!({}));
+    } else {
+        run(&mut s, "draw.brush", json!({"points":[[28,8],[28,32]],"size":8,"color":"#0000ff","mode":"normal"}));
+    }
+    let image = anicraft_render::render_frame(&s.doc, 0, 1.0).unwrap();
+    assert_eq!(image.pixel(28, 20), Some([1.0, 0.0, 1.0, 1.0]), "stationary line at the crossing");
+    check_planar_history(&mut s, &before);
+}
+
+#[test]
+fn planar_order_brush_over_object() {
+    paint_across_legacy_line(false);
+}
+
+#[test]
+fn planar_order_settlement_over_object() {
+    paint_across_legacy_line(true);
+}
+
+#[test]
+fn planar_order_refused_settlement_retains_line_below_object() {
+    use anicraft_geom::{Path, Vec2, planar::MAX_SEGMENTS};
+    let mut s = blank();
+    run(&mut s, "draw.rect", json!({"x":0,"y":0,"w":8,"h":8,"object":true}));
+    run(&mut s, "draw.line", json!({"x0":0,"y0":4,"x1":8,"y1":4}));
+    let mut path = Path::new();
+    path.move_to(Vec2::ZERO);
+    for i in 0..=MAX_SEGMENTS {
+        path.line_to(Vec2::new(i as f32 + 1.0, (i % 2) as f32));
+    }
+    let kf = s.editable_keyframe().unwrap();
+    let line = std::sync::Arc::make_mut(&mut kf.elements[0]);
+    let id = line.id;
+    if let ElementKind::Shape(sh) = &mut line.kind {
+        sh.path = std::sync::Arc::new(path.clone());
+    }
+    let before = s.doc.clone();
+    s.begin_gesture("Move");
+    run(&mut s, "element.translate", json!({"dx":1,"dy":0}));
+    run(&mut s, "draw.float", json!({}));
+    s.end_gesture();
+    run(&mut s, "edit.deselect", json!({}));
+    let els = s.visible_elements();
+    assert!(els.iter().any(|e| e.id == id && matches!(&e.kind, ElementKind::Shape(sh) if !sh.merge && *sh.path == path)));
+    assert_eq!(els[0].id, id, "retained fallback line stays below the object");
+    check_planar_history(&mut s, &before);
+}
+
+#[test]
+fn planar_order_inline_stroke_over_legacy_fill() {
+    let mut s = blank();
+    s.doc.stage.width = 80;
+    s.doc.stage.height = 48;
+    // Bounds (16,0)..(56,40) are width 40 in draw.rect.
+    run(&mut s, "draw.rect", json!({"x":16,"y":0,"w":40,"h":40,"fill":"#ff0000","stroke":null}));
+    run(&mut s, "draw.rect", json!({"x":0,"y":0,"w":8,"h":8,"object":true}));
+    s.editable_keyframe().unwrap().elements.swap(0, 1);
+    let before = s.doc.clone();
+    run(&mut s, "draw.line", json!({"x0":24,"y0":20,"x1":64,"y1":20,"stroke":"#0000ff","stroke_width":4}));
+    let check = |s: &Session| {
+        let image = anicraft_render::render_frame(&s.doc, 0, 1.0).unwrap();
+        assert_eq!(image.pixel(60, 20), Some([0.0, 0.0, 1.0, 1.0]));
+        assert_eq!(image.pixel(40, 20), Some([1.0, 0.0, 0.0, 1.0]));
+        let els = s.visible_elements();
+        let ElementKind::Shape(line) = &els[0].kind else { panic!("expected the surviving stroke below the object") };
+        assert!(line.merge && line.stroke.is_some());
+        let left = line.path.transformed(&els[0].transform).bounds().min.x;
+        assert!((left - 56.0).abs() < 0.01, "surviving centreline starts at {left}, expected the fill edge");
+    };
+    check(&s);
+    assert_eq!(s.selection.id_list(), vec![s.visible_elements()[0].id.0]);
+    check_planar_history(&mut s, &before);
+    run(&mut s, "raw.merge", json!({}));
+    check(&s);
+}
+
+#[test]
 fn partial_merge_preserves_joined_line_runs() {
     join_across_object(true, true, 32);
     join_across_object(true, false, 32);
