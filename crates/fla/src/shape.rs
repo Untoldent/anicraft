@@ -489,7 +489,7 @@ fn stroke_run<'a>(segs: impl Iterator<Item = &'a Seg>) -> Path {
 impl ShapeRecord {
     /// The region of fill style `style` as closed loops: the edges with the fill on their
     /// right as drawn, those with it on their left reversed, chained end to start — the
-    /// same rebuild as the XFL importer's (`anicraft-xfl`'s `edges::fill_path`).
+    /// same rebuild as the XFL importer's (`anicraft-xfl`'s `edges`, on craft-xfl's chains).
     pub fn fill_path(&self, style: u16) -> Path {
         let mut segs: Vec<Seg> = Vec::new();
         for e in &self.edges {

@@ -1313,6 +1313,13 @@ pub fn heat(w: f32) -> Color32 {
     Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
 }
 
+/// The fixed backgrounds of a frame's picture (#984), the same in every palette because artwork
+/// is judged against them: light, dark, and the checkerboard's two middle greys (black and white
+/// artwork both show on either).
+pub const THUMB_LIGHT: Color32 = Color32::from_rgb(0xf4, 0xf4, 0xf4);
+pub const THUMB_DARK: Color32 = Color32::from_rgb(0x20, 0x20, 0x20);
+pub const THUMB_CHECKER: [Color32; 2] = [Color32::from_rgb(0x9c, 0x9c, 0x9c), Color32::from_rgb(0x6c, 0x6c, 0x6c)];
+
 /// Gives a text field the keyboard with all of `text` selected, so typing replaces what a
 /// dialog offers (a name to change, a default name) and the arrow keys still edit it
 /// (#196, #322).
@@ -1345,6 +1352,10 @@ pub fn dock_drop() -> Color32 {
 /// How strongly a button's hit area is laid over the artwork (ADR 0057): enough to see where the
 /// pointer finds the button, light enough to see the state under it.
 pub const HIT_AREA_ALPHA: f32 = 0.35;
+
+/// Opacity of the faint picture left behind at the press position while a selection is dragged
+/// (#586, #592): clear enough to align against, faint enough to stay behind the live artwork.
+pub const MOVE_GHOST_ALPHA: f32 = 0.30;
 
 /// The tint and opacity a button's hit area is drawn in (ADR 0057).
 pub fn hit_area() -> (anicraft_engine::doc::Rgba, f32) {

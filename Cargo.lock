@@ -226,7 +226,7 @@ dependencies = [
 
 [[package]]
 name = "anicraft"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anicraft-audio",
  "anicraft-cli",
@@ -266,7 +266,7 @@ dependencies = [
 
 [[package]]
 name = "anicraft-actions"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -274,14 +274,14 @@ dependencies = [
 
 [[package]]
 name = "anicraft-audio"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "craft-audio",
 ]
 
 [[package]]
 name = "anicraft-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anicraft-doc",
  "anicraft-engine",
@@ -302,7 +302,7 @@ dependencies = [
 
 [[package]]
 name = "anicraft-doc"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anicraft-actions",
  "anicraft-audio",
@@ -316,7 +316,7 @@ dependencies = [
 
 [[package]]
 name = "anicraft-engine"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anicraft-doc",
  "anicraft-fla",
@@ -339,6 +339,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
  "wasm-bindgen-test",
  "wat",
@@ -347,7 +348,7 @@ dependencies = [
 
 [[package]]
 name = "anicraft-fla"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anicraft-doc",
  "anicraft-flamedia",
@@ -356,13 +357,13 @@ dependencies = [
  "anicraft-xml",
  "craft-cfb",
  "craft-xfl",
- "craft-xml",
+ "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=504a120487ea5b5c39482df3093b2574227295a9)",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "anicraft-flamedia"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "craft-audio",
  "miniz_oxide 0.8.9",
@@ -371,7 +372,7 @@ dependencies = [
 
 [[package]]
 name = "anicraft-geom"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "i_overlay",
  "serde",
@@ -380,7 +381,7 @@ dependencies = [
 
 [[package]]
 name = "anicraft-gpu"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anicraft-doc",
  "anicraft-geom",
@@ -396,7 +397,7 @@ dependencies = [
 
 [[package]]
 name = "anicraft-guide"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "craft-html",
  "pulldown-cmark",
@@ -405,7 +406,7 @@ dependencies = [
 
 [[package]]
 name = "anicraft-lottie"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anicraft-doc",
  "anicraft-geom",
@@ -416,7 +417,7 @@ dependencies = [
 
 [[package]]
 name = "anicraft-plugins"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -427,7 +428,7 @@ dependencies = [
 
 [[package]]
 name = "anicraft-render"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anicraft-doc",
  "anicraft-geom",
@@ -443,7 +444,7 @@ dependencies = [
 
 [[package]]
 name = "anicraft-svg"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anicraft-doc",
  "anicraft-geom",
@@ -455,9 +456,10 @@ dependencies = [
 
 [[package]]
 name = "anicraft-text"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anicraft-geom",
+ "craft-font-catalog",
  "craft-text",
  "fontdb",
  "harfrust 0.12.0",
@@ -466,7 +468,7 @@ dependencies = [
 
 [[package]]
 name = "anicraft-xfl"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anicraft-doc",
  "anicraft-flamedia",
@@ -483,10 +485,10 @@ dependencies = [
 
 [[package]]
 name = "anicraft-xml"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "craft-xfl",
- "craft-xml",
+ "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=504a120487ea5b5c39482df3093b2574227295a9)",
  "thiserror 2.0.21",
 ]
 
@@ -1570,7 +1572,7 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=ab3f6a7693b1012044e97451f6c4ac07919c92d5#ab3f6a7693b1012044e97451f6c4ac07919c92d5"
 dependencies = [
  "craft-media",
- "craft-xml",
+ "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=ab3f6a7693b1012044e97451f6c4ac07919c92d5)",
  "log",
  "symphonia",
  "thiserror 2.0.21",
@@ -1828,7 +1830,7 @@ dependencies = [
  "craft-i18n",
  "craft-tracked",
  "craft-ui-macros",
- "craft-xml",
+ "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=ab3f6a7693b1012044e97451f6c4ac07919c92d5)",
  "egui",
  "serde",
  "serde_json",
@@ -1990,7 +1992,7 @@ source = "git+https://github.com/storytold/craft-libs?rev=ab3f6a7693b1012044e974
 dependencies = [
  "craft-geom",
  "craft-pathops",
- "craft-xml",
+ "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=ab3f6a7693b1012044e97451f6c4ac07919c92d5)",
  "flate2",
  "kurbo",
  "quick-xml 0.41.0",
@@ -2306,10 +2308,20 @@ dependencies = [
 [[package]]
 name = "craft-xfl"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=ab3f6a7693b1012044e97451f6c4ac07919c92d5#ab3f6a7693b1012044e97451f6c4ac07919c92d5"
+source = "git+https://github.com/storytold/craft-libs?rev=504a120487ea5b5c39482df3093b2574227295a9#504a120487ea5b5c39482df3093b2574227295a9"
 dependencies = [
- "craft-xml",
+ "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=504a120487ea5b5c39482df3093b2574227295a9)",
  "miniz_oxide 0.8.9",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-xml"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=504a120487ea5b5c39482df3093b2574227295a9#504a120487ea5b5c39482df3093b2574227295a9"
+dependencies = [
+ "quick-xml 0.41.0",
+ "serde",
  "thiserror 2.0.21",
 ]
 
@@ -6949,7 +6961,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.52.0",

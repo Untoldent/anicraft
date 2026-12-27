@@ -453,6 +453,7 @@ pub(crate) fn enabled(app: &App, id: &str) -> bool {
         return on;
     }
     match id {
+        "file.import" => app.s.active_layer().is_some_and(|layer| !layer.locked && !app.s.timeline().locked_by_folder(layer.id)),
         "edit.undo" => app.s.can_undo(),
         "edit.redo" => app.s.can_redo(),
         "edit.delete" | "edit.duplicate" | "modify.convert_to_symbol" | "modify.convert_to_bitmap" | "modify.break_apart" | "arrange.bring_to_front" | "arrange.send_to_back" => !app.s.selection.is_empty(),
@@ -500,7 +501,12 @@ pub(crate) fn enabled(app: &App, id: &str) -> bool {
         "tween.clear_hints" => app.s.active_layer().and_then(|l| l.hint_tween_at(app.s.frame).and_then(|(i, _)| l.keyframes.get(i))).is_some_and(|k| !k.hints.is_empty()),
         // With no frame selection it removes the frame at the playhead on every layer.
         "timeline.remove_frame" if app.frame_sel.is_none() => app.s.timeline().layers.iter().any(|l| l.end_frame() > app.s.frame),
-        "timeline.remove_frame" | "timeline.create_tween" | "timeline.create_shape_tween" => app.s.active_layer().is_some_and(|l| l.keyframe_at(app.s.frame).is_some()),
+        "timeline.remove_frame" => app.s.active_layer().is_some_and(|l| l.keyframe_at(app.s.frame).is_some()),
+        "timeline.create_tween" | "timeline.create_shape_tween" => crate::timeline::range_params(app).is_some() || app.s.active_layer().is_some_and(|l| l.keyframe_at(app.s.frame).is_some()),
+        "timeline.remove_tween" => match app.frame_sel {
+            Some(sel) => sel.has_tweens(&app.s.timeline().layers),
+            None => app.s.active_layer().and_then(|l| l.keyframe_at(app.s.frame)).is_some_and(|k| k.tween.is_some() || k.motion.is_some()),
+        },
         _ => true,
     }
 }
@@ -685,10 +691,17 @@ pub(crate) fn menu_contents(app: &mut App, ui: &mut egui::Ui, top: &str, cmds: &
                 crate::tabs::quit(app);
             }
         }
-        "Edit" if platform::OS != Os::Mac => {
+        "Edit" => {
+            if platform::OS != Os::Mac {
+                ui.separator();
+                if ui_item(ui, tr!("Preferences…"), "Ctrl+U", None) {
+                    app.open_prefs();
+                }
+            }
             ui.separator();
-            if ui_item(ui, tr!("Preferences…"), "Ctrl+U", None) {
-                app.open_prefs();
+            // Next to Preferences, where Animate users look for it (and where the guide points).
+            if ui_item(ui, tr!("Keyboard Shortcuts"), "Ctrl+Alt+Shift+K", None) {
+                app.show_shortcuts = true;
             }
         }
         "View" => {
@@ -849,9 +862,6 @@ pub(crate) fn menu_contents(app: &mut App, ui: &mut egui::Ui, top: &str, cmds: &
             }
             if ui_item(ui, tr!("Command Palette…"), "Ctrl+K", None) {
                 app.palette = Some(crate::dialogs::Palette::default());
-            }
-            if ui_item(ui, tr!("Keyboard Shortcuts"), "Ctrl+Alt+Shift+K", None) {
-                app.show_shortcuts = true;
             }
             ui.separator();
             // (The web build has no folders to show.)
