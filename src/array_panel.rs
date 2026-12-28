@@ -1436,12 +1436,19 @@ fn count_wheel_tail(ctx: &egui::Context) -> Id {
 
 // egui smooths a line notch over several frames and keeps the rest in its own
 // wheel state, which clearing `smooth_scroll_delta` cannot reach. While a count
-// tail is alive, a new wheel event would otherwise carry that leftover motion
-// into whatever it reaches next. A cancel ends egui's scroll first, so the new
-// event is smoothed from its own motion alone. Called before egui sees the input.
-pub(crate) fn isolate_count_wheel_residue(ctx: &egui::Context, raw: &mut egui::RawInput) {
+// tail is alive, a new wheel event over the Stage would otherwise carry that
+// leftover motion into Stage navigation. A cancel ends egui's scroll first, so
+// the new event is smoothed from its own motion alone. Panel count wheels keep
+// their sequence: cancelling there would hand the motion to the dock scroll.
+// Called before egui sees the input, with last frame's Stage canvas.
+pub(crate) fn isolate_count_wheel_residue(ctx: &egui::Context, raw: &mut egui::RawInput, canvas: egui::Rect) {
     let id = count_wheel_tail(ctx);
     if !ctx.data(|d| d.get_temp::<bool>(id).unwrap_or_default()) { return; }
+    let pointer = raw.events.iter().rev().find_map(|e| match e {
+        egui::Event::PointerMoved(pos) => Some(*pos),
+        _ => None,
+    }).or_else(|| ctx.input(|i| i.pointer.latest_pos()));
+    if !pointer.is_some_and(|pos| canvas.contains(pos)) { return; }
     let Some(at) = raw.events.iter().position(|e| matches!(e, egui::Event::MouseWheel { .. })) else { return };
     raw.events.insert(at, egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
@@ -3248,7 +3255,7 @@ mod tests {
             let view = (app.view.zoom, app.view.pan);
             let pos = screen(&app, point);
             for _ in 0..2 {
-                stage_wheel(&ctx, &mut app, pos, 0.5);
+                guide_wheel(&ctx, &mut app, pos, 0.5);
             }
             assert_eq!(app.s.selection.len(), start + 1);
             assert!(app.status.as_ref().is_some_and(|s| s.text.starts_with("Instances:")), "the new count is announced: {:?}", app.status.as_ref().map(|s| &s.text));
@@ -3289,19 +3296,65 @@ mod tests {
             let ends = app.array_panel.gizmo_endpoints().unwrap();
             let pos = screen(app, [(ends.start[0] + ends.end[0]) * 0.5, ends.start[1]]);
             frame(ctx, app, vec![Event::PointerMoved(pos), Event::MouseWheel {
-                unit: Line, delta: vec2(0.0, 1.0), modifiers: Modifiers::COMMAND,
+                unit: Line, delta: vec2(0.0, 1.0), modifiers: Modifiers::NONE,
                 phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel,
             }]);
         });
         assert!((guide - alone).length() < 1e-3, "guide residue moved the Stage by {guide:?}, alone {alone:?}");
     }
 
+    // A wheel with the zoom modifier: over a guide it zooms the Stage and leaves the count alone.
     fn stage_wheel(ctx: &egui::Context, app: &mut App, pos: Pos2, y: f32) {
         frame(ctx, app, vec![Event::PointerMoved(pos), Event::MouseWheel {
             unit: egui::MouseWheelUnit::Line, delta: vec2(0.0, y), modifiers: Modifiers::COMMAND,
             phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel,
         }]);
         nodes(ctx, app);
+    }
+
+    // A plain wheel over a guide steps its count.
+    fn guide_wheel(ctx: &egui::Context, app: &mut App, pos: Pos2, y: f32) {
+        frame(ctx, app, vec![Event::PointerMoved(pos), Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line, delta: vec2(0.0, y), modifiers: Modifiers::NONE,
+            phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel,
+        }]);
+        nodes(ctx, app);
+    }
+
+    #[test]
+    fn zoom_wheel_over_a_guide_zooms_the_stage_and_keeps_the_count() {
+        let (mut app, ctx) = linear_app();
+        app.array_panel.select_mode(&mut app.s, Some(Mode::Linear));
+        nodes(&ctx, &mut app);
+        let ends = app.array_panel.gizmo_endpoints().unwrap();
+        let pos = screen(&app, [(ends.start[0] + ends.end[0]) * 0.5, ends.start[1]]);
+        let count = app.array_panel.settings.as_ref().unwrap().count;
+        let (selected, zoom) = (app.s.selection.len(), app.view.zoom);
+        stage_wheel(&ctx, &mut app, pos, 1.0);
+        assert!(app.view.zoom > zoom, "the zoom wheel did not zoom the Stage");
+        assert_eq!(app.array_panel.settings.as_ref().unwrap().count, count, "the zoom wheel edited the count");
+        assert_eq!(app.s.selection.len(), selected);
+    }
+
+    #[test]
+    fn stage_count_wheel_announces_the_count_when_the_panel_is_hidden() {
+        let (mut app, ctx) = linear_app();
+        app.array_panel.select_mode(&mut app.s, Some(Mode::Linear));
+        app.dock.close(Panel::Array);
+        nodes(&ctx, &mut app);
+        assert!(!app.panel_visible(Panel::Array), "the Array panel is still on screen");
+        let ends = app.array_panel.gizmo_endpoints().unwrap();
+        let pos = screen(&app, [(ends.start[0] + ends.end[0]) * 0.5, ends.start[1]]);
+        let before = app.array_panel.settings.as_ref().unwrap().count;
+        guide_wheel(&ctx, &mut app, pos, 1.0);
+        let count = app.array_panel.settings.as_ref().unwrap().count;
+        assert_eq!(count, before + 1);
+        // The status line is drawn after the Stage, so the announcement is on the next frame's tree.
+        let tree = frame(&ctx, &mut app, vec![]);
+        let announced = tree.iter().any(|(_, n)| n.live() == egui::accesskit::Live::Polite
+            && n.value().is_some_and(|v| v.starts_with("Instances:") && v.ends_with(&count.to_string())));
+        assert!(announced, "no polite live node says the new count {count}: {:?}",
+            tree.iter().filter_map(|(_, n)| n.value().map(str::to_owned)).collect::<Vec<_>>());
     }
 
     #[test]
@@ -3325,14 +3378,14 @@ mod tests {
         }
         assert_eq!(grid(&app), initial, "partial steps crossed Grid axes");
         assert_eq!(app.view.pan, pan);
-        stage_wheel(&ctx, &mut app, top, 1.0);
+        guide_wheel(&ctx, &mut app, top, 1.0);
         let [columns, rows] = initial.counts;
         assert_eq!(grid(&app).counts, [columns + 1, rows]);
-        stage_wheel(&ctx, &mut app, left, -1.0);
+        guide_wheel(&ctx, &mut app, left, -1.0);
         assert_eq!(grid(&app).counts, [columns + 1, rows - 1]);
         let lock = nodes(&ctx, &mut app).into_iter().find(|(_, n)| n.label() == Some("Lock row and column counts")).unwrap().1;
         click(&ctx, &mut app, &lock);
-        stage_wheel(&ctx, &mut app, left, -1.0);
+        guide_wheel(&ctx, &mut app, left, -1.0);
         assert_eq!(grid(&app).counts, [columns; 2]);
         assert_eq!(app.s.selection.len(), (columns * columns) as usize);
         assert_eq!(app.view.zoom, zoom);
