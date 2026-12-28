@@ -1420,14 +1420,32 @@ fn stepped_count(count: u32, steps: i32, limit: u32) -> u32 {
     count.saturating_add_signed(steps).clamp(1, limit)
 }
 
-fn count_wheel_tail(ui: &Ui) -> Id {
-    Id::unique(("array_count_wheel", ui.ctx().viewport_id()))
+fn count_wheel_tail(ctx: &egui::Context) -> Id {
+    Id::unique(("array_count_wheel", ctx.viewport_id()))
+}
+
+// egui smooths a line notch over several frames and keeps the rest in its own
+// wheel state, which clearing `smooth_scroll_delta` cannot reach. While a count
+// tail is alive, a new wheel event would otherwise carry that leftover motion
+// into whatever it reaches next. A cancel ends egui's scroll first, so the new
+// event is smoothed from its own motion alone. Called before egui sees the input.
+pub(crate) fn isolate_count_wheel_residue(ctx: &egui::Context, raw: &mut egui::RawInput) {
+    let id = count_wheel_tail(ctx);
+    if !ctx.data(|d| d.get_temp::<bool>(id).unwrap_or_default()) { return; }
+    let Some(at) = raw.events.iter().position(|e| matches!(e, egui::Event::MouseWheel { .. })) else { return };
+    raw.events.insert(at, egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::Vec2::ZERO,
+        modifiers: Modifiers::NONE,
+        phase: egui::TouchPhase::Cancel,
+        source: egui::MouseWheelSource::Wheel,
+    });
 }
 
 // egui can keep scrolling after the pointer moves to the Stage. Give each
 // new wheel event its own hit test, even while that tail is still active.
 pub(crate) fn consume_count_wheel_tail(ui: &Ui) -> bool {
-    let id = count_wheel_tail(ui);
+    let id = count_wheel_tail(ui.ctx());
     if !ui.data(|d| d.get_temp::<bool>(id).unwrap_or_default()) { return false; }
     let ongoing = ui.input_mut(|input| {
         if input.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. })) {
@@ -1496,7 +1514,7 @@ pub(crate) fn wheel_steps(ui: &Ui, id: Id, target: Option<Id>) -> Option<i32> {
         }
     });
     if !handled { return None; }
-    let tail = count_wheel_tail(ui);
+    let tail = count_wheel_tail(ui.ctx());
     // Retain partial motion in points so single-point events add up exactly.
     let total = remainder + lines * POINTS_PER_STEP + points.clamp(-MAX_POINTS_PER_PASS, MAX_POINTS_PER_PASS);
     let remaining = total % POINTS_PER_STEP;
@@ -2071,12 +2089,13 @@ mod tests {
     }
 
     fn frame_at(ctx: &egui::Context, app: &mut App, events: Vec<Event>, time: Option<f64>) -> Vec<(NodeId, Node)> {
-        let input = egui::RawInput {
+        let mut input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 940.0))),
             events,
             time,
             ..Default::default()
         };
+        app.raw_input_hook(ctx, &mut input);
         let mut out = ctx.run_ui(input, |ui| app.frame(ui));
         out.textures_delta.clear();
         out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default()
@@ -3225,6 +3244,40 @@ mod tests {
             assert!(app.view.zoom > view.0);
             assert_eq!(app.s.selection.len(), start);
         }
+    }
+
+    // The Stage's pan on the first frame of a plain one-line negative wheel nudge, after `before`.
+    fn nudge_pan(before: impl FnOnce(&mut App, &egui::Context)) -> egui::Vec2 {
+        let (mut app, ctx) = linear_app();
+        app.array_panel.select_mode(&mut app.s, Some(Mode::Linear));
+        nodes(&ctx, &mut app);
+        before(&mut app, &ctx);
+        let pos = app.stage_cache.canvas.center();
+        let view = app.view.pan;
+        frame(&ctx, &mut app, vec![Event::PointerMoved(pos), Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line, delta: vec2(0.0, -1.0), modifiers: Modifiers::NONE,
+            phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel,
+        }]);
+        app.view.pan - view
+    }
+
+    // A count wheel's unfinished smoothing must not reach an opposite Stage nudge sent at once.
+    #[test]
+    fn count_wheel_residue_does_not_reverse_the_next_stage_nudge() {
+        use egui::MouseWheelUnit::Line;
+        let alone = nudge_pan(|_, _| {});
+        assert!(alone.y != 0.0, "the nudge did not move the Stage");
+        let panel = nudge_pan(|app, ctx| wheel_at(ctx, app, "Instances", Line, 8.0));
+        assert!((panel - alone).length() < 1e-3, "Instances residue moved the Stage by {panel:?}, alone {alone:?}");
+        let guide = nudge_pan(|app, ctx| {
+            let ends = app.array_panel.gizmo_endpoints().unwrap();
+            let pos = screen(app, [(ends.start[0] + ends.end[0]) * 0.5, ends.start[1]]);
+            frame(ctx, app, vec![Event::PointerMoved(pos), Event::MouseWheel {
+                unit: Line, delta: vec2(0.0, 1.0), modifiers: Modifiers::COMMAND,
+                phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel,
+            }]);
+        });
+        assert!((guide - alone).length() < 1e-3, "guide residue moved the Stage by {guide:?}, alone {alone:?}");
     }
 
     fn stage_wheel(ctx: &egui::Context, app: &mut App, pos: Pos2, y: f32) {
