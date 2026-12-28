@@ -373,7 +373,8 @@ pub struct Play {
 
 impl FrameSound {
     pub fn new(sound: SoundId) -> FrameSound {
-        FrameSound { sound, sync: SoundSync::Event, repeat: 1, looping: false, effect: SoundEffect::None, in_frames: 0, out_frames: None, offset_frames: 0 }
+        // New placements use Stream. Missing sync in older files still deserializes as Event.
+        FrameSound { sound, sync: SoundSync::Stream, repeat: 1, looping: false, effect: SoundEffect::None, in_frames: 0, out_frames: None, offset_frames: 0 }
     }
 
     /// The part of a sound `total` frames long that one play covers: its first frame and its

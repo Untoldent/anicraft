@@ -38,9 +38,13 @@ pub fn specs() -> Vec<CommandSpec> {
             "Place Sound",
             "",
             None,
-            "{sound, layer?, frame? (a blank keyframe is made there if the frame is empty), sync?: event|start|stop|stream, repeat?, loop?, in_sec?, out_sec? (as sound.set takes them), effect?, envelope?, extend? (lengthen the layer's last span to the length of one play)}",
+            "{sound, layer?, frame? (a blank keyframe is made there if the frame is empty), sync?: event|start|stop|stream (new placements use the last non-Stop choice, initially Stream; saved by the GUI, session-only for standalone CLI and headless MCP), repeat?, loop?, in_sec?, out_sec? (as sound.set takes them), effect?, envelope?, extend? (lengthen the layer's last span to the length of one play)}",
             true,
-            place,
+            |s, p| {
+                let result = place(s, p)?;
+                remember_explicit_sync(s, p);
+                Ok(result)
+            },
         ),
         c(
             "sound.set",
@@ -272,7 +276,7 @@ pub(crate) fn place(s: &mut Session, p: &Value) -> Result<Value> {
     let fps = s.doc.stage.fps;
     let whole = s.doc.sound(id).map_or(1, |x| x.movie_frames(fps));
     let snd = s.doc.sound(id).cloned();
-    let fs = apply_settings(p, FrameSound::new(id), snd.as_ref(), &|fs| snd.as_ref().map_or(0.0, |x| fs.heard_seconds(x, whole, whole, fps)))?;
+    let fs = apply_settings(p, FrameSound { sync: s.last_sound_sync, ..FrameSound::new(id) }, snd.as_ref(), &|fs| snd.as_ref().map_or(0.0, |x| fs.heard_seconds(x, whole, whole, fps)))?;
     // One play of the part between its in and out points.
     let want = snd.as_ref().map_or(1, |x| fs.movie_frames(x, fps));
     let (in_sec, out_sec, _) = trim_json(&fs, snd.as_ref());
@@ -297,6 +301,16 @@ pub(crate) fn place(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(out)
 }
 
+// Only remember a user command's explicit choice. Internal callers such as video
+// import can specify Stream for their own placement without changing this preference.
+fn remember_explicit_sync(s: &mut Session, p: &Value) {
+    if let Some(sync) = p.get("sync").and_then(Value::as_str).and_then(SoundSync::from_key)
+        && sync != SoundSync::Stop
+    {
+        s.last_sound_sync = sync;
+    }
+}
+
 /// Sound Settings: changes the keyframe's sound (keeping its settings), its sync, repeats or
 /// loop; `sound: null` takes it off.
 fn set(s: &mut Session, p: &Value) -> Result<Value> {
@@ -317,16 +331,15 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
         (Some(x), Some((span, rest))) => fs.heard_seconds(x, span, rest, fps),
         _ => 0.0,
     };
+    let default_sync = s.last_sound_sync;
     let k = keyframe_mut(s, p)?;
     let Some(change) = new_id else {
         let had = k.sound.take().is_some();
         return Ok(json!({"keyframe": k.start, "removed": had}));
     };
     let base = match (change, k.sound.clone()) {
-        // Another sound starts whole: the points belonged to the one before.
-        (Some(id), Some(cur)) if id != cur.sound => FrameSound { sound: id, in_frames: 0, out_frames: None, offset_frames: 0, ..cur },
-        (Some(_), Some(cur)) => cur,
-        (Some(id), None) => FrameSound::new(id),
+        (Some(id), Some(cur)) => FrameSound { sound: id, ..cur },
+        (Some(id), None) => FrameSound { sync: default_sync, ..FrameSound::new(id) },
         (None, Some(cur)) => cur,
         (None, None) => return Err(EngineError::State(format!("the keyframe at frame {} has no sound; pass \"sound\"", k.start + 1))),
     };
@@ -335,6 +348,7 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
     let (in_sec, out_sec, offset_sec) = trim_json(&fs, snd);
     let out = json!({"keyframe": k.start, "sound": fs.sound.0, "sync": fs.sync.key(), "repeat": fs.repeat, "loop": fs.looping, "in_sec": in_sec, "out_sec": out_sec, "offset_sec": offset_sec, "effect": fs.effect.key(), "envelope": envelope_json(&fs.effect)});
     k.sound = Some(fs);
+    remember_explicit_sync(s, p);
     Ok(out)
 }
 

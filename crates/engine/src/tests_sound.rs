@@ -103,7 +103,7 @@ fn start_and_stop_sync_and_looping() {
     let dir = temp_dir("sync");
     let (mut s, id) = session_with_sound(&dir);
     // An event loop from frame 0, a Start at 1 (skipped: it is playing), a Stop at 3.
-    run(&mut s, "sound.place", json!({"sound": id, "frame": 0, "loop": true}));
+    run(&mut s, "sound.place", json!({"sound": id, "frame": 0, "sync": "event", "loop": true}));
     run(&mut s, "sound.place", json!({"sound": id, "frame": 1, "sync": "start"}));
     run(&mut s, "sound.place", json!({"sound": id, "frame": 3, "sync": "stop"}));
     let l = left(&export(&mut s, &dir, "a.wav", json!({})));
@@ -149,6 +149,44 @@ fn sounds_survive_save_undo_and_copy_paste_into_another_document() {
 }
 
 #[test]
+fn remembered_sound_sync_follows_successful_choices_across_edits_and_documents() {
+    let dir = temp_dir("remember");
+    let (mut s, id) = session_with_sound(&dir);
+    assert_eq!(run(&mut s, "sound.place", json!({"sound":id}))["sync"], "stream");
+    for key in ["start", "stream", "event"] {
+        run(&mut s, "sound.set", json!({"sync":key}));
+        assert_eq!(run(&mut s, "sound.place", json!({"sound":id,"frame":4}))["sync"], key);
+    }
+    run(&mut s, "sound.set", json!({"frame":0,"sync":"stop","repeat":3}));
+    assert_eq!(run(&mut s, "sound.set", json!({"frame":0,"effect":"fade_in"}))["sync"], "stop");
+    let other = run(&mut s, "file.import_to_library", json!({"path":dir.join("beat.wav").display().to_string()}))["sound"].clone();
+    let replaced = run(&mut s, "sound.set", json!({"frame":0,"sound":other}));
+    assert_eq!(replaced["sync"], "stop");
+    assert_eq!(replaced["repeat"], 3);
+    assert_eq!(replaced["effect"], "fade_in");
+    run(&mut s, "sound.set", json!({"frame":0,"sound":null,"sync":"stream"}));
+    assert_eq!(run(&mut s, "sound.set", json!({"frame":0,"sound":id}))["sync"], "event");
+    assert!(s.execute("sound.set", &json!({"sync":"start","repeat":0})).is_err());
+    assert!(s.execute("sound.place", &json!({"sound":id,"sync":"invalid"})).is_err());
+    let choose = json!({"cmd":"sound.place","params":{"sound":id,"sync":"start"}});
+    let place = |frame| json!({"cmd":"sound.place","params":{"sound":id,"frame":frame}});
+    assert!(s.execute("macro.run", &json!({"steps":[choose,{"cmd":"sound.set","params":{"repeat":0}}]})).is_err());
+    assert_eq!(s.last_sound_sync, SoundSync::Event);
+    let batch = run(&mut s, "macro.run", json!({"steps":[choose,place(6),place(8)]}));
+    assert!(batch["results"].as_array().unwrap().iter().all(|v| v["sync"] == "start"));
+    s.undo().unwrap();
+    assert_eq!(s.last_sound_sync, SoundSync::Start);
+    s.redo().unwrap();
+    assert_eq!(s.last_sound_sync, SoundSync::Start);
+    s.replace_document(Document::default(), None);
+    let mut other = Session::default();
+    assert_eq!(other.last_sound_sync, SoundSync::Stream);
+    other.take_shared(&mut s);
+    assert_eq!(other.last_sound_sync, SoundSync::Start);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn settings_removal_deletion_and_import_to_stage() {
     let dir = temp_dir("edit");
     let (mut s, id) = session_with_sound(&dir);
@@ -175,7 +213,7 @@ fn settings_removal_deletion_and_import_to_stage() {
     let l = s.active_layer().unwrap();
     assert_eq!(l.name, "beat");
     let k = l.keyframe_at(1).unwrap();
-    assert_eq!((k.start, k.duration, k.sound.as_ref().map(|f| f.sync)), (1, 3, Some(SoundSync::Event)));
+    assert_eq!((k.start, k.duration, k.sound.as_ref().map(|f| f.sync)), (1, 3, Some(SoundSync::Stream)));
     let second = k.sound.as_ref().unwrap().sound;
     assert_ne!(second.0, id, "a second library item");
 
@@ -306,7 +344,7 @@ fn sounds_inside_symbols_are_in_the_exported_soundtrack_at_their_offset_and_loop
     // 9 of the main timeline at half volume: heard at frames 2 and 6.
     let mut inner = Layer::new(LayerId(500), "voice");
     let mut k = Keyframe::new(1, 3);
-    k.sound = Some(FrameSound::new(SoundId(id)));
+    k.sound = Some(FrameSound { sync: SoundSync::Event, ..FrameSound::new(SoundId(id)) });
     inner.keyframes = vec![Arc::new(Keyframe::new(0, 1)), Arc::new(k)];
     s.doc.library.push(Arc::new(Symbol { linkage: None, scale_grid_kept: None, scale_grid: None, id: SymbolId(501), name: "Talk".into(), kind: SymbolKind::Graphic, timeline: Timeline { layers: vec![Arc::new(inner)] } }));
     let mut k = Keyframe::new(1, 8);
@@ -339,7 +377,7 @@ fn sounds_on_a_button_s_frames_play_in_test_movie_and_stay_out_of_the_soundtrack
     // Inside the Play button, a click on its Over frame and another on its Down frame.
     let button = s.doc.library.iter().find(|x| x.kind == anicraft_doc::SymbolKind::Button).map(|x| x.id).unwrap();
     run(&mut s, "symbol.edit", json!({"symbol": button.0}));
-    run(&mut s, "sound.place", json!({"sound": id, "frame": 1}));
+    run(&mut s, "sound.place", json!({"sound": id, "frame": 1, "sync": "event"}));
     run(&mut s, "sound.place", json!({"sound": id, "frame": 2, "sync": "stream"}));
     run(&mut s, "symbol.exit", json!({}));
     // The button stands at (640, 400) on the menu.
@@ -446,12 +484,12 @@ fn in_and_out_points_are_what_every_export_plays() {
     assert_eq!(v["envelope"][0]["at"], json!(0.125));
     assert_eq!(left(&export(&mut s, &dir, "g.wav", json!({}))), whole);
     run(&mut s, "sound.set", json!({"in_sec": 0.125, "effect": "none"}));
-    // Saved and opened again the points are there; another sound starts whole.
+    // Saved and opened again the points are there; replacing the asset keeps the settings.
     let back = format::from_json(&format::to_json(&s.doc).unwrap()).unwrap();
     assert_eq!(back, s.doc);
     let other = run(&mut s, "file.import_to_library", json!({"path": dir.join("beat.wav").display().to_string(), "name": "again"}))["sound"].as_u64().unwrap();
     let v = run(&mut s, "sound.set", json!({"sound": other}));
-    assert_eq!((v["in_sec"].as_f64(), v["out_sec"].as_f64()), (Some(0.0), Some(0.3125)));
+    assert_eq!((v["in_sec"].as_f64(), v["out_sec"].as_f64()), (Some(0.125), Some(0.3125)));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -529,7 +567,7 @@ fn split_audio_says_why_it_can_t_and_undoes_in_one_step() {
     let dir = temp_dir("split-refuse");
     let (mut s, id) = session_with_sound(&dir);
     assert!(s.execute("sound.split", &json!({"frame": 0})).is_err(), "an empty layer");
-    run(&mut s, "sound.place", json!({"sound": id, "frame": 0}));
+    run(&mut s, "sound.place", json!({"sound": id, "frame": 0, "sync": "event"}));
     run(&mut s, "timeline.insert_frame", json!({"count": 6}));
     let err = |s: &mut Session, p: Value| s.execute("sound.split", &p).unwrap_err().to_string();
     assert!(err(&mut s, json!({"frame": 2})).contains("Stream"), "an event sound plays on whatever its frames do");

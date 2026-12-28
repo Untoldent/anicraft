@@ -616,7 +616,7 @@ fn bitmaps_and_sounds_are_embedded_once() {
     {
         let k = Arc::make_mut(&mut doc.timeline_mut(0).layers[0]).keyframe_mut(0).unwrap();
         k.elements = vec![Arc::new(a), Arc::new(b)];
-        k.sound = Some(anicraft_doc::FrameSound::new(anicraft_doc::SoundId(60)));
+        k.sound = Some(anicraft_doc::FrameSound { sync: anicraft_doc::SoundSync::Event, ..anicraft_doc::FrameSound::new(anicraft_doc::SoundId(60)) });
     }
     let m = movie(&doc, &HtmlOptions::default());
     assert_eq!(m.stats.images, 1);
@@ -633,7 +633,7 @@ fn bitmaps_and_sounds_are_embedded_once() {
     // sample: [in, out, offset into the first play], after the volume and the envelope.
     {
         let k = Arc::make_mut(&mut doc.timeline_mut(0).layers[0]).keyframe_mut(0).unwrap();
-        k.sound = Some(anicraft_doc::FrameSound { in_frames: 20, out_frames: Some(60), offset_frames: 10, repeat: 2, ..anicraft_doc::FrameSound::new(anicraft_doc::SoundId(60)) });
+        k.sound = Some(anicraft_doc::FrameSound { sync: anicraft_doc::SoundSync::Event, in_frames: 20, out_frames: Some(60), offset_frames: 10, repeat: 2, ..anicraft_doc::FrameSound::new(anicraft_doc::SoundId(60)) });
     }
     let m = movie(&doc, &HtmlOptions::default());
     assert_eq!(m.json["timelines"][0]["snd"]["0"], json!([[0, "event", 2, false, 1, 1, null, [0.0025, 0.0075, 0.00125]]]));

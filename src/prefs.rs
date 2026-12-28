@@ -2,6 +2,7 @@
 //! JSON in the platform's settings folder (`platform::load_settings`; browser storage on the web). A missing or broken file
 //! falls back to defaults; it never stops the app from starting.
 
+use anicraft_engine::doc::SoundSync;
 use serde::{Deserialize, Serialize};
 
 /// Which typeface a text role uses.
@@ -223,6 +224,8 @@ pub struct Prefs {
     pub filter_presets: anicraft_engine::filter_library::FilterLibrary,
     /// The built-in filter presets you have hidden from the presets menu (ADR 0099), by name.
     pub filter_presets_hidden: Vec<String>,
+    #[serde(deserialize_with = "read_sound_sync")]
+    pub last_sound_sync: SoundSync,
     /// Test Movie plays in a window of its own (ADR 0062); off, or where a system can't open
     /// one, it floats inside the editor.
     pub test_movie_window: bool,
@@ -324,6 +327,7 @@ impl Default for Prefs {
             paint_brush_tool: None,
             filter_presets: Default::default(),
             filter_presets_hidden: Vec::new(),
+            last_sound_sync: SoundSync::Stream,
             test_movie_window: true,
             test_movie_pos: None,
             workspaces: crate::dock::Workspaces::default(),
@@ -356,6 +360,11 @@ fn lenient_recent<'de, D: serde::Deserializer<'de>>(d: D) -> Result<anicraft_eng
 fn lenient_brush<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<anicraft_engine::brush_library::BrushPreset>, D::Error> {
     let v = serde_json::Value::deserialize(d)?;
     Ok(serde_json::from_value::<anicraft_engine::brush_library::BrushPreset>(v).ok().map(anicraft_engine::brush_library::BrushPreset::sanitized))
+}
+
+fn read_sound_sync<'de, D: serde::Deserializer<'de>>(d: D) -> Result<SoundSync, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(value.as_str().and_then(SoundSync::from_key).filter(|mode| *mode != SoundSync::Stop).unwrap_or(SoundSync::Stream))
 }
 
 /// Your brushes as written, skipping entries that aren't one (a hand-edited file).
@@ -571,6 +580,22 @@ pub(crate) use tests::TempProfile;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remembered_sound_sync_restores_only_placement_modes() {
+        for raw in ["{}", r#"{"last_sound_sync":false}"#, r#"{"last_sound_sync":"stop"}"#, r#"{"last_sound_sync":"unknown"}"#] {
+            let mut json: serde_json::Value = serde_json::from_str(raw).unwrap();
+            json["start_screen"] = false.into();
+            let prefs = Prefs::from_json(&json.to_string());
+            assert!(!prefs.start_screen);
+            assert_eq!(prefs.last_sound_sync, SoundSync::Stream);
+        }
+        for mode in [SoundSync::Start, SoundSync::Event, SoundSync::Stream] {
+            let prefs = Prefs { last_sound_sync: mode, ..Prefs::default() };
+            let saved = serde_json::to_string(&prefs).unwrap();
+            assert_eq!(Prefs::from_json(&saved).last_sound_sync, mode);
+        }
+    }
 
     #[test]
     fn the_theme_follows_the_system_unless_one_was_chosen() {

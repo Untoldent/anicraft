@@ -64,7 +64,7 @@ fn sounds_decode_once_and_survive_a_save() {
     assert_eq!(Sound::from_data(SoundId(1), "x", b"nope".to_vec()).err(), Some(AudioError::UnknownFormat));
     // A frame sound writes only what differs from the defaults.
     let fs = FrameSound::new(SoundId(3));
-    assert_eq!(serde_json::to_string(&fs).unwrap(), r#"{"sound":3,"sync":"event"}"#);
+    assert_eq!(serde_json::to_string(&fs).unwrap(), r#"{"sound":3,"sync":"stream"}"#);
     let full: FrameSound = serde_json::from_str(r#"{"sound":3,"sync":"stream","repeat":4,"loop":true}"#).unwrap();
     assert_eq!(full, FrameSound { sync: SoundSync::Stream, repeat: 4, looping: true, ..FrameSound::new(SoundId(3)) });
 }
@@ -73,10 +73,10 @@ fn sounds_decode_once_and_survive_a_save() {
 fn effects_are_written_by_name_and_custom_points_round_trip() {
     let mut fs = FrameSound::new(SoundId(3));
     fs.effect = SoundEffect::FadeIn;
-    assert_eq!(serde_json::to_string(&fs).unwrap(), r#"{"sound":3,"sync":"event","effect":"fade_in"}"#);
+    assert_eq!(serde_json::to_string(&fs).unwrap(), r#"{"sound":3,"sync":"stream","effect":"fade_in"}"#);
     fs.effect = SoundEffect::Custom(vec![EnvelopePoint::new(0.5, 1.0, 0.25)]);
     let json = serde_json::to_string(&fs).unwrap();
-    assert_eq!(json, r#"{"sound":3,"sync":"event","effect":{"custom":[{"at":0.5,"left":1.0,"right":0.25}]}}"#);
+    assert_eq!(json, r#"{"sound":3,"sync":"stream","effect":{"custom":[{"at":0.5,"left":1.0,"right":0.25}]}}"#);
     assert_eq!(serde_json::from_str::<FrameSound>(&json).unwrap(), fs);
     for e in SoundEffect::PRESETS {
         assert_eq!(SoundEffect::from_key(e.key()), Some(e.clone()));
@@ -488,7 +488,7 @@ fn in_and_out_points_are_what_plays_repeats_and_is_saved() {
     // Files: only what is set is written, and files from before trims open as the whole sound.
     assert_eq!(serde_json::to_string(&trimmed(SoundSync::Event, 1, false, 5, Some(9), 2).unwrap()).unwrap(), r#"{"sound":7,"sync":"event","in_frames":5,"out_frames":9,"offset_frames":2}"#);
     let old: FrameSound = serde_json::from_str(r#"{"sound":7}"#).unwrap();
-    assert!(old.is_whole(2500) && old == FrameSound::new(SoundId(7)));
+    assert!(old.is_whole(2500) && old.sync == SoundSync::Event);
 }
 
 #[test]

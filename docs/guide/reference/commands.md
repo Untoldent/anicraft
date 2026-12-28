@@ -854,7 +854,7 @@ These commands have no menu item: the panels, the stage and the timeline use the
 - **Remove Plug-in** `plugin.remove`
   Parameters: `{id, confirm? (when it deletes the plug-in's file from the plug-ins folder)}`
 - **Place Sound** `sound.place` · changes the document
-  Parameters: `{sound, layer?, frame? (a blank keyframe is made there if the frame is empty), sync?: event|start|stop|stream, repeat?, loop?, in_sec?, out_sec? (as sound.set takes them), effect?, envelope?, extend? (lengthen the layer's last span to the length of one play)}`
+  Parameters: `{sound, layer?, frame? (a blank keyframe is made there if the frame is empty), sync?: event|start|stop|stream (new placements use the last non-Stop choice, initially Stream; saved by the GUI, session-only for standalone CLI and headless MCP), repeat?, loop?, in_sec?, out_sec? (as sound.set takes them), effect?, envelope?, extend? (lengthen the layer's last span to the length of one play)}`
 - **Sound Settings** `sound.set` · changes the document
   Parameters: `{layer?, frame?, sound?: id | null (null takes the sound off), sync?, repeat?, loop?, in_sec? (the in point: seconds into the sound where each play starts; null = its start), out_sec? (the out point: seconds into the sound where each play ends, after the in point; null = its end), effect?: none|left_channel|right_channel|fade_left_to_right|fade_right_to_left|fade_in|fade_out|custom (presets shape over the time the sound is heard; custom starts from the effect before), envelope?: [{at (seconds from where the sound is first heard), left (0–1), right (0–1)}…] (1–16 points; makes the effect custom)}`
 - **Mute/Unmute Layer** `layer.toggle_mute` · changes the document

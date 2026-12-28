@@ -521,6 +521,8 @@ pub struct Session {
     /// The user's filter presets (ADR 0091). Like brushes they belong to the session and
     /// survive New and Open; the desktop app keeps them in its preferences.
     pub filter_presets: filter_library::FilterLibrary,
+    /// Last successful non-Stop sync choice, shared across documents, outside undo history.
+    pub last_sound_sync: doc::SoundSync,
     /// Copied filters (Copy Filters, ADR 0091), for Paste Filters.
     pub filter_clipboard: Option<Vec<anicraft_doc::FilterEntry>>,
     /// The open envelope (ADR 0080): view state over the shapes it bends, like a gesture.
@@ -658,6 +660,7 @@ impl Session {
             recent: cmds_recent::RecentFiles::default(),
             brushes: brush_library::BrushLibrary::default(),
             filter_presets: filter_library::FilterLibrary::default(),
+            last_sound_sync: doc::SoundSync::Stream,
             filter_clipboard: None,
             envelope: None,
             rec: history::Recording::default(),
@@ -771,12 +774,14 @@ impl Session {
         let plugins = std::mem::take(&mut self.plugins);
         let recent = std::mem::take(&mut self.recent);
         let brushes = std::mem::take(&mut self.brushes);
+        let last_sound_sync = self.last_sound_sync;
         let filter_presets = std::mem::take(&mut self.filter_presets);
         let filter_clipboard = self.filter_clipboard.take();
         *self = Session::new(doc);
         self.recent = recent;
         self.brushes = brushes;
         self.filter_presets = filter_presets;
+        self.last_sound_sync = last_sound_sync;
         // Like copied artwork, copied filters carry across to the next document.
         self.filter_clipboard = filter_clipboard;
         // The clipboard survives New/Open, so artwork can move between documents.
@@ -814,6 +819,7 @@ impl Session {
         swap(&mut self.plugins, &mut from.plugins);
         swap(&mut self.recent, &mut from.recent);
         swap(&mut self.brushes, &mut from.brushes);
+        swap(&mut self.last_sound_sync, &mut from.last_sound_sync);
         swap(&mut self.filter_presets, &mut from.filter_presets);
         self.hit_area = from.hit_area;
         self.history.budget_bytes = from.history.budget_bytes;
@@ -829,7 +835,13 @@ impl Session {
             // Reject before command dispatch can settle a provisional edit.
             self.require_spatial_array_frame()?;
         }
-        self.execute_command(id, params)
+        // A compound command can choose a sync in a nested step, then fail.
+        let previous_sync = self.last_sound_sync;
+        let result = self.execute_command(id, params);
+        if result.is_err() {
+            self.last_sound_sync = previous_sync;
+        }
+        result
     }
 
     fn execute_command(&mut self, id: &str, params: &Value) -> Result<Value> {
