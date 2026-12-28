@@ -558,7 +558,16 @@ pub(crate) fn wheel(app: &mut App, ui: &Ui, pointer: Option<Pos2>, project: impl
     });
     let steps = crate::array_panel::wheel_steps(ui, id, target.map(|t| id.with(t)));
     if let (Some(target), Some(steps)) = (target, steps) {
-        app.array_panel.wheel_gizmo(&mut app.s, target, steps);
+        if let Some(count) = app.array_panel.wheel_gizmo(&mut app.s, target, steps) {
+            // The panel's numeric control announces its own changes; with the panel hidden the
+            // status line (a polite live region) says the new count instead.
+            let label = match target {
+                CountTarget::Instances => tr!("Instances"),
+                CountTarget::Grid(1) => tr!("Rows"),
+                CountTarget::Grid(_) => tr!("Columns"),
+            };
+            app.status_ok(tr!("{label}: {count}", label = label, count = count));
+        }
         ui.ctx().request_repaint();
         return true;
     }

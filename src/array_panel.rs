@@ -557,23 +557,25 @@ impl State {
         !self.reset_pending
     }
 
-    pub(crate) fn wheel_gizmo(&mut self, s: &mut Session, target: CountTarget, steps: i32) {
-        if steps == 0 { return; }
-        let Some(settings) = &self.settings else { return };
+    /// Steps a Stage guide's count, returning the new count when it changed.
+    pub(crate) fn wheel_gizmo(&mut self, s: &mut Session, target: CountTarget, steps: i32) -> Option<u32> {
+        if steps == 0 { return None; }
+        let Some(settings) = &self.settings else { return None };
         let (count, limit) = match target {
             CountTarget::Instances => (settings.count, MAX_ARRAY_INSTANCES),
             CountTarget::Grid(axis) => (settings.grid.geometry.counts[axis], settings.grid.count_limit(axis)),
         };
         let next = stepped_count(count, steps, limit);
-        if next == count { return; }
+        if next == count { return None; }
         let before = self.before_edit(None);
-        let Some(settings) = &mut self.settings else { return };
+        let Some(settings) = &mut self.settings else { return None };
         match target {
             CountTarget::Instances => settings.count = next,
             CountTarget::Grid(axis) => settings.grid.set_count(axis, next),
         }
         self.record_edit(before, None);
         self.refresh(s);
+        Some(next)
     }
 
     pub(crate) fn set_gizmo_geometry(&mut self, s: &mut Session, geometry: Geometry, gesture: Option<EditGesture>) {
@@ -3249,6 +3251,7 @@ mod tests {
                 stage_wheel(&ctx, &mut app, pos, 0.5);
             }
             assert_eq!(app.s.selection.len(), start + 1);
+            assert!(app.status.as_ref().is_some_and(|s| s.text.starts_with("Instances:")), "the new count is announced: {:?}", app.status.as_ref().map(|s| &s.text));
             assert_eq!((app.view.zoom, app.view.pan), view);
             history_key(&ctx, &mut app, Key::Z, Modifiers::NONE);
             assert_eq!(app.s.selection.len(), start);
