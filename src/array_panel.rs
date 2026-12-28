@@ -3386,18 +3386,42 @@ mod tests {
     #[test]
     fn partial_panel_motion_does_not_finish_a_gesture_after_the_control_is_hidden() {
         use egui::MouseWheelUnit::Point;
-        let (mut app, ctx) = linear_app();
-        app.array_panel.select_mode(&mut app.s, Some(Mode::Linear));
-        nodes(&ctx, &mut app);
         let count = |app: &App| app.array_panel.settings.as_ref().unwrap().count;
-        let before = count(&app);
-        wheel_at(&ctx, &mut app, "Instances", Point, 20.0);
-        app.dock.close(Panel::Array);
-        nodes(&ctx, &mut app);
-        app.show_panel(Panel::Array);
-        nodes(&ctx, &mut app);
-        wheel_at(&ctx, &mut app, "Instances", Point, 20.0);
-        assert_eq!(count(&app), before, "motion from before the panel closed finished a step");
+        for sign in [1.0, -1.0] {
+            // A fresh app per direction. Two whole steps up first, so a downward step has room.
+            let (mut app, ctx) = linear_app();
+            app.array_panel.select_mode(&mut app.s, Some(Mode::Linear));
+            nodes(&ctx, &mut app);
+            wheel_at(&ctx, &mut app, "Instances", Point, 80.0);
+            let before = count(&app);
+            assert!(before > 1, "the start count leaves no room to step down");
+            wheel_at(&ctx, &mut app, "Instances", Point, sign * 20.0);
+            assert_eq!(count(&app), before, "half a step moved the count");
+            // Hidden between frames: the kept motion must not carry into the reopened control.
+            app.dock.close(Panel::Array);
+            nodes(&ctx, &mut app);
+            app.show_panel(Panel::Array);
+            nodes(&ctx, &mut app);
+            wheel_at(&ctx, &mut app, "Instances", Point, sign * 20.0);
+            assert_eq!(count(&app), before, "sign {sign}: motion from before the panel closed finished a step");
+        }
+    }
+
+    #[test]
+    fn partial_panel_motion_still_finishes_a_gesture_while_the_control_stays_visible() {
+        use egui::MouseWheelUnit::Point;
+        let count = |app: &App| app.array_panel.settings.as_ref().unwrap().count;
+        for sign in [1.0, -1.0] {
+            let (mut app, ctx) = linear_app();
+            app.array_panel.select_mode(&mut app.s, Some(Mode::Linear));
+            nodes(&ctx, &mut app);
+            wheel_at(&ctx, &mut app, "Instances", Point, 80.0);
+            let before = count(&app);
+            wheel_at(&ctx, &mut app, "Instances", Point, sign * 20.0);
+            wheel_at(&ctx, &mut app, "Instances", Point, sign * 20.0);
+            let expected = if sign > 0.0 { before + 1 } else { before - 1 };
+            assert_eq!(count(&app), expected, "sign {sign}: two half steps did not make one step");
+        }
     }
 
     #[test]
