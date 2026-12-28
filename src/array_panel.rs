@@ -3351,7 +3351,7 @@ mod tests {
         assert_eq!(count, before + 1);
         // The status line is drawn after the Stage, so the announcement is on the next frame's tree.
         let tree = frame(&ctx, &mut app, vec![]);
-        let announced = tree.iter().any(|(_, n)| n.live() == egui::accesskit::Live::Polite
+        let announced = tree.iter().any(|(_, n)| n.live() == Some(egui::accesskit::Live::Polite)
             && n.value().is_some_and(|v| v.starts_with("Instances:") && v.ends_with(&count.to_string())));
         assert!(announced, "no polite live node says the new count {count}: {:?}",
             tree.iter().filter_map(|(_, n)| n.value().map(str::to_owned)).collect::<Vec<_>>());
