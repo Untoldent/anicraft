@@ -338,7 +338,9 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({"keyframe": k.start, "removed": had}));
     };
     let base = match (change, k.sound.clone()) {
-        (Some(id), Some(cur)) => FrameSound { sound: id, ..cur },
+        // Another sound starts whole: the points belonged to the one before.
+        (Some(id), Some(cur)) if id != cur.sound => FrameSound { sound: id, in_frames: 0, out_frames: None, offset_frames: 0, ..cur },
+        (Some(_), Some(cur)) => cur,
         (Some(id), None) => FrameSound { sync: default_sync, ..FrameSound::new(id) },
         (None, Some(cur)) => cur,
         (None, None) => return Err(EngineError::State(format!("the keyframe at frame {} has no sound; pass \"sound\"", k.start + 1))),

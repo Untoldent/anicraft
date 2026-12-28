@@ -484,12 +484,12 @@ fn in_and_out_points_are_what_every_export_plays() {
     assert_eq!(v["envelope"][0]["at"], json!(0.125));
     assert_eq!(left(&export(&mut s, &dir, "g.wav", json!({}))), whole);
     run(&mut s, "sound.set", json!({"in_sec": 0.125, "effect": "none"}));
-    // Saved and opened again the points are there; replacing the asset keeps the settings.
+    // Saved and opened again the points are there; another sound starts whole.
     let back = format::from_json(&format::to_json(&s.doc).unwrap()).unwrap();
     assert_eq!(back, s.doc);
     let other = run(&mut s, "file.import_to_library", json!({"path": dir.join("beat.wav").display().to_string(), "name": "again"}))["sound"].as_u64().unwrap();
     let v = run(&mut s, "sound.set", json!({"sound": other}));
-    assert_eq!((v["in_sec"].as_f64(), v["out_sec"].as_f64()), (Some(0.125), Some(0.3125)));
+    assert_eq!((v["in_sec"].as_f64(), v["out_sec"].as_f64()), (Some(0.0), Some(0.3125)));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
