@@ -1165,6 +1165,31 @@ mod tests {
     }
 
     #[test]
+    fn tools_swatches_distinguish_none_from_black_white_and_transparent() {
+        use anicraft_engine::doc::Rgba;
+        use egui::{Color32, Shape};
+        let mut h = Harness::new(vec2(200.0, 500.0));
+        h.flow = Some(crate::panels::ToolFlow::Column);
+        for (present, colour) in [(false, Rgba::BLACK), (true, Rgba::BLACK), (true, Rgba::WHITE), (true, Rgba::TRANSPARENT)] {
+            let style = &mut h.app.s.style;
+            style.use_fill = present;
+            style.use_stroke = present;
+            style.fill = colour;
+            style.stroke = colour;
+            h.frame(0.01, vec![]);
+            let (fill, stroke) = h.ctx.data(|d| d.get_temp::<(Rect, Rect)>(Id::unique("test_toolbar_swatches"))).unwrap();
+            for rect in [fill, stroke] {
+                let slash = h.shapes.iter().any(|s| matches!(&s.shape, Shape::LineSegment { points: [a, b], stroke }
+                    if stroke.color == Color32::RED && rect.contains(*a) && rect.contains(*b) && a.x > b.x && a.y < b.y));
+                assert_eq!(slash, !present);
+                if !present {
+                    assert!(h.shapes.iter().any(|s| matches!(&s.shape, Shape::Rect(r) if r.rect == rect && r.fill == Color32::WHITE)));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_swatch_footer_and_tool_menu_fit_short_and_narrow_hosts() {
         use crate::panels::ToolFlow;
         for (flow, size) in [(ToolFlow::Column, vec2(200.0, 240.0)), (ToolFlow::Row, vec2(290.0, 170.0)), (ToolFlow::Grid, vec2(120.0, 230.0))] {

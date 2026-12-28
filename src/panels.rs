@@ -167,10 +167,24 @@ fn tool_swatches(app: &mut App, ui: &mut egui::Ui) {
     ui.ctx().data_mut(|d| d.insert_temp(Id::unique("test_toolbar_swatches"), (back, front)));
     let st = &app.s.style;
     let hot = |r: &egui::Response| if r.hovered() { T.selection } else { T.border };
-    ui.painter().rect_filled(back, T.rc(), if st.use_fill { to_color32(st.fill) } else { T.field });
+    let paint_none = |rect: Rect| {
+        ui.painter().rect_filled(rect, T.rc(), Color32::WHITE);
+        let side = rect.width().min(rect.height());
+        let inset = rect.shrink(side * 0.15);
+        ui.painter().line_segment([inset.right_top(), inset.left_bottom()], Stroke::new(side * 0.1, Color32::RED));
+    };
+    if st.use_fill {
+        ui.painter().rect_filled(back, T.rc(), to_color32(st.fill));
+    } else {
+        paint_none(back);
+    }
     ui.painter().rect_stroke(back, T.rc(), Stroke::new(1.0, hot(&fill_resp)), StrokeKind::Inside);
-    ui.painter().rect_filled(front, T.rc(), T.panel);
-    ui.painter().rect_stroke(front.shrink(1.0), T.rc(), Stroke::new(5.0, if st.use_stroke { to_color32(st.stroke) } else { T.field }), StrokeKind::Inside);
+    if st.use_stroke {
+        ui.painter().rect_filled(front, T.rc(), T.panel);
+        ui.painter().rect_stroke(front.shrink(1.0), T.rc(), Stroke::new(5.0, to_color32(st.stroke)), StrokeKind::Inside);
+    } else {
+        paint_none(front);
+    }
     ui.painter().rect_stroke(front, T.rc(), Stroke::new(1.0, hot(&stroke_resp)), StrokeKind::Inside);
     for (fill, resp) in [(true, fill_resp), (false, stroke_resp)] {
         let name = if fill { tr!("Fill colour") } else { tr!("Stroke colour") };
