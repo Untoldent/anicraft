@@ -577,13 +577,14 @@ fn strings_in(v: &serde_json::Value, out: &mut BTreeSet<String>) {
 
 /// Names egui gives its own parts: a window's close button, and (since egui 0.37) the handles
 /// that resize a panel or a window. egui offers no way to name them ourselves.
-const EGUI_OWN: [&str; 14] = [
+const EGUI_OWN: [&str; 15] = [
     // egui's colour mixer (the picker's Mixer view) names its sliders and its value button, and
     // since egui 0.37 passes their tooltips on too.
     "Hue",
     "Alpha",
     "Click to copy color values",
     "Showing color values in 0-255 gamma space",
+    "Showing color values in 0-1 linear space",
     "Close window",
     "Resize panel",
     "Resize window right edge",
@@ -871,6 +872,36 @@ fn tool_status_lines_are_translated() {
 }
 
 #[test]
+fn frame_menu_names_include_the_translated_verb_only_in_context_menus() {
+    let (mut app, ctx) = pseudo_app(|_, _| {});
+    let commands = anicraft_engine::commands();
+    let cases = [
+        ("timeline.insert_frame", "Frame", "Insert Frame"),
+        ("timeline.insert_keyframe", "Keyframe", "Insert Keyframe"),
+        ("timeline.insert_blank_keyframe", "Blank Keyframe", "Insert Blank Keyframe"),
+    ];
+    for context in [false, true] {
+        let mut out = ctx.run_ui(screen(), |ui| {
+            if context {
+                for (id, _, _) in cases {
+                    crate::menus::cmd_item(&mut app, ui, id);
+                }
+            } else {
+                crate::menus::menu_contents(&mut app, ui, "Insert/Timeline", &commands);
+            }
+        });
+        out.textures_delta.clear();
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        for (id, noun, phrase) in cases {
+            let label = if context { t(phrase) } else { t_cmd(id, noun) };
+            let shortcut = crate::platform::shortcut_label(app.keymap.primary(id).unwrap());
+            let expected = format!("{label} {shortcut}");
+            assert!(nodes.iter().any(|(_, node)| node.label() == Some(expected.as_str())), "missing {expected}");
+        }
+    }
+}
+
+#[test]
 fn every_menu_item_is_translated() {
     // The menus are built from the command registry when they open; each is drawn here as it
     // opens, in the pseudo-locale, and every item it shows must have been translated.
@@ -993,4 +1024,23 @@ fn the_selection_title_reads_like_the_engines_label_in_english() {
         }
     }
     assert!(seen > 3, "the sample has elements ({seen})");
+}
+
+#[test]
+fn stagger_summary_catalog_supports_distinct_layer_and_frame_plural_categories() {
+    const ONE: &str = "{n} layer selected · Maximum delay {delay}";
+    const OTHER: &str = "{n} layers selected · Maximum delay {delay}";
+    let app = concat!(
+        "@plural\t{n} frame|{n} frames\t{n} кадр|{n} кадра|{n} кадров\n",
+        "@plural\t{n} layer selected · Maximum delay {delay}|{n} layers selected · Maximum delay {delay}\t",
+        "{n} слой · {delay}|{n} слоя · {delay}|{n} слоёв · {delay}\n",
+    );
+    let (languages, problems) = Languages::new(&[("ru", "", app)], &["ru"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let ru = languages.find("ru").expect("Russian catalog");
+    for (n, frames, expected) in [(2_u64, 5_u64, "2 слоя · 5 кадров"), (5, 2, "5 слоёв · 2 кадра")] {
+        let delay = fill(languages.count(ru, "{n} frame", "{n} frames", frames), &[("n", &frames)]);
+        let summary = fill(languages.count(ru, ONE, OTHER, n), &[("n", &n), ("delay", &delay)]);
+        assert_eq!(summary, expected);
+    }
 }

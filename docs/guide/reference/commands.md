@@ -1,6 +1,6 @@
 # Command reference
 
-Everything you can do in AniCraft is a command: the menus, the shortcuts, the command palette (**Ctrl+K**, macOS **⌘K**), `anicraft-cli` and AI assistants over MCP all run the same 436 commands, listed here by menu. The id is what scripts and [working headless](../working-headless.md) use; the parameters are what a command takes as JSON. Commands that change the document are one undo step each. Your own shortcuts (**Help › Keyboard Shortcuts**) replace the defaults shown here; see the [shortcut reference](shortcuts.md).
+Everything you can do in AniCraft is a command: the menus, the shortcuts, the command palette (**Ctrl+K**, macOS **⌘K**), `anicraft-cli` and AI assistants over MCP all run the same 437 commands, listed here by menu. The id is what scripts and [working headless](../working-headless.md) use; the parameters are what a command takes as JSON. Commands that change the document are one undo step each. Your own shortcuts (**Edit › Keyboard Shortcuts**) replace the defaults shown here; see the [shortcut reference](shortcuts.md).
 
 This page is generated from the command registry, so it always matches the version of AniCraft it came with.
 
@@ -138,11 +138,11 @@ This page is generated from the command registry, so it always matches the versi
 - **Create Motion Tween** `timeline.create_motion_tween` · changes the document
   Parameters: `{layer?, frame?, kind?: graphic|movie_clip|button (default: graphic)} (raw artwork or bitmaps or groups or several objects on the key become one symbol and report it; a one-frame span grows to a second)`
 - **Create Classic Tween** `timeline.create_tween` · changes the document
-  Parameters: `{layer?, frame?, easing? (as timeline.set_easing takes it)}`
+  Parameters: `{layer? | layers?: [..], frame?, count?, easing? (as timeline.set_easing takes it)}`
 - **Create Shape Tween** `timeline.create_shape_tween` · changes the document
-  Parameters: `{layer?, frame?, easing? (as timeline.set_easing takes it)}`
+  Parameters: `{layer? | layers?: [..], frame?, count?, easing? (as timeline.set_easing takes it)}`
 - **Remove Tween** `timeline.remove_tween` · changes the document
-  Parameters: `{layer?, frame?} (a motion tween leaves its object as it is on the first frame)`
+  Parameters: `{layer? | layers?: [..], frame?, count?} (a motion tween leaves its object as it is on the first frame)`
 - **New Layer** `layer.new` · Insert › Timeline · changes the document
   Parameters: `{name?}`
 - **New Folder** `layer.new_folder` · Insert › Timeline · changes the document
@@ -164,6 +164,8 @@ This page is generated from the command registry, so it always matches the versi
   Parameters: `{} opens an envelope around the selected shapes and drawing objects on the active layer (ADR 0080): a mesh of 4 × 4 Bézier control points over their bounds, at rest → {points: [[x, y] × 16] (row by row from the top-left), bounds: [x, y, w, h], shapes}. Then modify.envelope_move bends them. Symbols, text, groups and bitmaps can't be bent: break them apart first`
 - **Distort** `modify.distort` · Modify › Transform
   Parameters: `{} opens a distortion of the selected shapes and drawing objects on the active layer (ADR 0142): a frame round their bounds whose four corners move freely, at rest → {corners: [[x, y] × 4] (clockwise from the top-left), bounds: [x, y, w, h], shapes}. Then modify.distort_move reshapes them, and modify.envelope_close ends it. Symbols, text, groups and bitmaps can't be distorted: break them apart first`
+- **Stagger Frames…** `timeline.stagger_frames` · Modify › Timeline · changes the document
+  Parameters: `{layers | layer?, frame?, count?, interval: signed frames from -100 to 100, hold_first?: bool, overwrite?: bool, stretch_tweens?: bool (Ripple only, default false), padding?: none | empty | held}`
 - **Delete Layer** `layer.delete` · Modify › Timeline · changes the document
   Parameters: `{layer? | layers?: [ids] (default: every layer selected in the layer list; a folder goes with its contents)}`
 - **Move Layer Up** `layer.move_up` · Modify › Timeline · changes the document
@@ -598,7 +600,7 @@ These commands have no menu item: the panels, the stage and the timeline use the
 - **Select Elements** `element.select`
   Parameters: ``{ids: [..], add?: bool, toggle?: bool, layer?} selects elements on any visible, unlocked layer at the playhead (ids are unique; `layer` looks only there); `toggle` takes each one that is selected out of the selection and adds the others (Shift+Space on a stage element); the active layer becomes the first one's unless it has some of them``
 - **Select at Point** `element.pick`
-  Parameters: ``{x, y, add?: bool, view?: stage|camera} the topmost element there on a visible, unlocked layer; `add` (Shift) adds it to the selection, or lets go of it, on any layer; with `view: camera` the point is on the movie's picture as the camera shows it (each layer through its depth)``
+  Parameters: ``{x, y, add?: bool, view?: stage|camera, slop?: number} the topmost element there on a visible, unlocked layer; slop adds hit tolerance in stage or camera output units (default 2); `add` (Shift) adds it to the selection, or lets go of it, on any layer; with `view: camera` the point is on the movie's picture as the camera shows it (each layer through its depth)``
 - **Move** `element.translate` · changes the document
   Parameters: ``{dx, dy, snap?, from?: [x, y]} moves the selection, on every layer; with `snap` (a distance) one of its corners or ends, or its box's corners or centre (the nearest to `from`), then snaps within that distance by the snap engine's priority (ADR 0076): a point, guide, line or fill edge of the rest, the grid, a whole pixel``
 - **Transform** `element.set_transform` · changes the document
@@ -770,7 +772,7 @@ These commands have no menu item: the panels, the stage and the timeline use the
 - **Paint Bucket** `paint.bucket` · changes the document
   Parameters: ``{x, y, color?, gap? (stage units: how wide an opening still counts as closed), object?: bool} fills the closed area under the point, or recolours the fill there; unless `object` (default: the Object Drawing setting), the fill is raw and merges with the drawing (an area closed by raw lines and fills is filled exactly up to them)``
 - **Lasso Fill** `paint.lasso_fill` · changes the document
-  Parameters: `{points: [[x, y], ..] (a loop in stage coordinates, closed automatically with straight sides; 3..=10000 points), color?: "#rrggbb" or "#rrggbbaa" (default: the fill swatch's paint), mode?: normal|fills|behind|selection|inside (the Brush's paint modes: Paint Selection and Paint Inside clip the fill to the selected fills or to the fill the loop starts on; default normal), object?: bool (default: the Object Drawing setting)} fills the area the loop encloses on the active layer and keyframe, in one undo step; off Object Drawing the fill is raw and merges with the drawing → {element, elements, mode, merged}, or {painted: false, reason} when the paint mode leaves nothing to fill`
+  Parameters: `{points: [[x, y], ..] (a loop in stage coordinates, closed automatically with straight sides; 3..=10000 points), color?: "#rrggbb" or "#rrggbbaa" (default: the fill swatch's paint; an error while the swatch is None), mode?: normal|fills|behind|selection|inside (the Brush's paint modes: Paint Selection and Paint Inside clip the fill to the selected fills or to the fill the loop starts on; default normal), object?: bool (default: the Object Drawing setting)} fills the area the loop encloses on the active layer and keyframe, in one undo step; off Object Drawing the fill is raw and merges with the drawing → {element, elements, mode, merged}, or {painted: false, reason} when the paint mode leaves nothing to fill`
 - **Ink Bottle** `paint.ink` · changes the document
   Parameters: `{x, y, color?, width?, profile?, cap?, join?, miter?, style?, dash?, dash_offset?, dot_spacing?} (the tool's line style unless given; see stroke.set_style)`
 - **Eyedropper** `paint.pick`

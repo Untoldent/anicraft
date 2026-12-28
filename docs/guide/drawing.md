@@ -112,7 +112,9 @@ With the **Selection** tool (**V**) on merged drawing:
 * **Drag an unselected corner or end** to move it. Every shape that shares the point moves
   with it, so the drawing stays joined.
 * **Drag a fill** to move just that fill, without its outline. Drag anything already selected
-  to move the whole selection.
+  to move the whole selection. While you hold the button down, a faint picture stays where the
+  artwork began (a copy-drag leaves the original in place and shows none) and the selection box
+  hides (symbol instances and groups keep a small circle at their transformation point).
 * **Alt-drag** (**Option-drag**) a fill or a selection to drag a **copy** away. The original
   stays whole.
 * Hold **Shift** while moving to keep the move horizontal, vertical or at 45°.
@@ -462,7 +464,8 @@ options: Don't close gaps, Close small gaps, Close medium gaps or Close large ga
 area is open, the status bar says so instead of flooding the stage.
 
 The **Ink Bottle** (**S**) gives the shape you click the current stroke: its colour, width,
-width profile and line style.
+width profile and line style. On a merge-drawing fill it restyles the lines running along the
+outline, and a line that continues past the outline is restyled as a whole, tail included.
 
 The **Eyedropper** (**I**) picks up a style. Click a **fill** to pick its colour, gradient or
 bitmap; the tool then becomes the Paint Bucket, ready to pour it. Click a **line** to pick its
@@ -559,7 +562,8 @@ scales about the transformation point instead),
 the line between two handles to **skew** (the opposite edge stays where it is; **Alt** skews
 about the transformation point), just outside a corner to **rotate** (the pointer turns
 into a curved arrow there; **Shift** snaps to 15°, **Alt** rotates about the opposite corner),
-or inside the box to **move**.
+or inside the box to **move** (while held, the box and handles stay and a faint picture stays where the
+artwork began; an **Alt**-drag copy leaves the original in place and shows none).
 
 One selected object shows **its own box**: turn a symbol, a group, text or a drawing object
 and its box turns with it, so you can see how it stands, and its handles stretch it along its
