@@ -1179,11 +1179,22 @@ mod tests {
             h.frame(0.01, vec![]);
             let (fill, stroke) = h.ctx.data(|d| d.get_temp::<(Rect, Rect)>(Id::unique("test_toolbar_swatches"))).unwrap();
             for rect in [fill, stroke] {
-                let slash = h.shapes.iter().any(|s| matches!(&s.shape, Shape::LineSegment { points: [a, b], stroke }
+                let slash = h.shapes.iter().position(|s| matches!(&s.shape, Shape::LineSegment { points: [a, b], stroke }
                     if stroke.color == Color32::RED && rect.contains(*a) && rect.contains(*b) && a.x > b.x && a.y < b.y));
-                assert_eq!(slash, !present);
-                if !present {
-                    assert!(h.shapes.iter().any(|s| matches!(&s.shape, Shape::Rect(r) if r.rect == rect && r.fill == Color32::WHITE)));
+                assert_eq!(slash.is_some(), !present);
+                if let Some(i) = slash {
+                    let ring = h.shapes[..i].iter().find_map(|s| match &s.shape {
+                        Shape::Rect(r) if rect.contains_rect(r.rect) && r.rect.center() == rect.center() && r.stroke.color == Color32::WHITE => Some(r),
+                        _ => None,
+                    });
+                    if rect == stroke {
+                        let ring = ring.expect("white stroke ring");
+                        let hole = ring.rect.shrink(ring.stroke.width);
+                        assert!(h.shapes[i + 1..].iter().any(|s| matches!(&s.shape, Shape::Rect(r) if r.rect == hole && r.fill == T.panel)));
+                    } else {
+                        assert!(h.shapes[..i].iter().any(|s| matches!(&s.shape, Shape::Rect(r) if r.rect == rect && r.fill == Color32::WHITE)));
+                        assert!(ring.is_none());
+                    }
                 }
             }
         }
