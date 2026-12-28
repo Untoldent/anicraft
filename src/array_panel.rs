@@ -2103,7 +2103,7 @@ mod tests {
             time,
             ..Default::default()
         };
-        app.raw_input_hook(ctx, &mut input);
+        <App as eframe::App>::raw_input_hook(&mut app, ctx, &mut input);
         let mut out = ctx.run_ui(input, |ui| app.frame(ui));
         out.textures_delta.clear();
         out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default()
