@@ -133,7 +133,8 @@ Properties changes with what you're doing, from top to bottom:
   selected, the title says how many ("6 elements on 4 layers"). A row whose value differs
   between them says **mixed**, and changing it sets them all.
 * **Document**, when nothing is selected: the stage size, the frame rate and the stage
-  colour. **Modify › Document Settings** changes them too.
+  colour. **Modify › Document Settings** changes them too, as does right-clicking an empty spot
+  of the stage.
 * **Frame**: the keyframe at the playhead, its label, its tween and its sound.
 
 Changes show on the stage as you drag a value, and each drag is a single undo step.
@@ -213,7 +214,7 @@ and **Enter** to run it. Installed plug-ins show up here too.
 
 It's the fastest way to reach anything when you don't remember which menu it lives in.
 
-For a list of every shortcut, choose **Help › Keyboard Shortcuts** (**Ctrl+Alt+Shift+K**). That sheet also
+For a list of every shortcut, choose **Edit › Keyboard Shortcuts** (**Ctrl+Alt+Shift+K**). That sheet also
 lets you change them (see [Preferences, shortcuts and accessibility](preferences-shortcuts-accessibility.md)).
 
 ## Moving around the stage

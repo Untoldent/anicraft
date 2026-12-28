@@ -121,6 +121,23 @@ pub fn menu(app: &mut App, ui: &mut egui::Ui) {
     if ui.checkbox(&mut ghosts, a11y_key(tr!("Onion Skin"), &key)).changed() {
         toggle_ghosts(app);
     }
+    ui.horizontal(|ui| {
+        for n in PRESETS {
+            if ui.button(tr!("Onion {n}", n = n)).on_hover_text(trn!("{n} frame before and after the playhead", "{n} frames before and after the playhead", n as usize)).clicked() {
+                change(app, &ctx, |o, _| {
+                    o.preset(n);
+                    o.ghosts = true;
+                });
+            }
+        }
+        if ui.button(tr!("Onion All")).on_hover_text(tr!("Every frame of the timeline")).clicked() {
+            change(app, &ctx, |o, _| {
+                o.all();
+                o.ghosts = true;
+            });
+        }
+    });
+    ui.separator();
     let mut multi = o.edit_multiple;
     if ui.checkbox(&mut multi, tr!("Edit Multiple Frames")).on_hover_text(tr!("Show the keyframes between the markers at full strength, and select and move their artwork together")).changed() {
         toggle_edit_multiple(app);
@@ -144,17 +161,6 @@ pub fn menu(app: &mut App, ui: &mut egui::Ui) {
         let (f, n) = (app.s.frame, app.s.frame_count());
         change(app, &ctx, |o, _| o.set_anchored(anchored, f, n));
     }
-    ui.horizontal(|ui| {
-        for n in PRESETS {
-            let on = o.markers == Markers::Relative { before: n, after: n };
-            if ui.selectable_label(on, tr!("Onion {n}", n = n)).on_hover_text(trn!("{n} frame before and after the playhead", "{n} frames before and after the playhead", n as usize)).clicked() {
-                change(app, &ctx, |o, _| o.preset(n));
-            }
-        }
-        if ui.selectable_label(o.is_all(), tr!("Onion All")).on_hover_text(tr!("Every frame of the timeline")).clicked() {
-            change(app, &ctx, |o, _| o.all());
-        }
-    });
     ui.separator();
     ui.label(text(Type::Caption, tr!("Colour")));
     let mut tint = o.tint;
@@ -526,6 +532,10 @@ pub fn context_menu(app: &mut App, ui: &mut egui::Ui) {
     for id in ["edit.undo", "edit.redo"] {
         crate::menus::cmd_item(app, ui, id);
     }
+    if !selected {
+        ui.separator();
+        crate::menus::cmd_item(app, ui, "doc.set_stage");
+    }
 }
 
 /// A press on the stage with Edit Multiple Frames on: on artwork, select it (unless it is) and
@@ -615,28 +625,45 @@ pub fn draw(app: &mut App, painter: &egui::Painter, to_screen: impl Fn(Vec2) -> 
     if !app.s.aids.hide_edges {
         let sel = live_selection(app);
         let shown = items(app);
-        let box_of = |b: &GRect| Rect::from_min_max(to_screen(b.min), to_screen(b.max)).expand(1.0);
-        if let Some(h) = hover
-            && app.drag == Drag::None
-        {
-            let (first, last) = range(app);
-            if let Some(it) = app.s.multi_frame_pick(first, last, Vec2::new(h.x, h.y), 3.0 / zoom.max(1e-3))
-                && !sel.contains(&it)
-                && let Some((_, b)) = shown.iter().find(|(s, _)| *s == it)
+        if crate::stage::show_selection_chrome(app.drag) {
+            let box_of = |b: &GRect| Rect::from_min_max(to_screen(b.min), to_screen(b.max)).expand(1.0);
+            if let Some(h) = hover
+                && app.drag == Drag::None
             {
-                painter.rect_stroke(box_of(b), 0.0, Stroke::new(1.0, T.selection.gamma_multiply(0.55)), StrokeKind::Middle);
+                let (first, last) = range(app);
+                if let Some(it) = app.s.multi_frame_pick(first, last, Vec2::new(h.x, h.y), 3.0 / zoom.max(1e-3))
+                    && !sel.contains(&it)
+                    && let Some((_, b)) = shown.iter().find(|(s, _)| *s == it)
+                {
+                    painter.rect_stroke(box_of(b), 0.0, Stroke::new(1.0, T.selection.gamma_multiply(0.55)), StrokeKind::Middle);
+                }
             }
-        }
-        for (it, b) in shown.iter().filter(|(it, _)| sel.contains(it)) {
-            if b.is_empty() {
-                continue;
+            for (it, b) in shown.iter().filter(|(it, _)| sel.contains(it)) {
+                if b.is_empty() {
+                    continue;
+                }
+                let r = box_of(b);
+                // The playhead's keyframe in the selection colour; the others a step lighter, so it is
+                // clear which artwork is on this frame.
+                let here = app.s.timeline().layer(it.layer).and_then(|l| l.keyframe_at(app.s.frame)).is_some_and(|k| k.start == it.frame);
+                let c = if here { T.selection } else { T.selection.gamma_multiply(0.7) };
+                painter.rect_stroke(r, 0.0, Stroke::new(if here { 1.5 } else { 1.0 }, c), StrokeKind::Middle);
             }
-            let r = box_of(b);
-            // The playhead's keyframe in the selection colour; the others a step lighter, so it is
-            // clear which artwork is on this frame.
-            let here = app.s.timeline().layer(it.layer).and_then(|l| l.keyframe_at(app.s.frame)).is_some_and(|k| k.start == it.frame);
-            let c = if here { T.selection } else { T.selection.gamma_multiply(0.7) };
-            painter.rect_stroke(r, 0.0, Stroke::new(if here { 1.5 } else { 1.0 }, c), StrokeKind::Middle);
+        } else {
+            // While moving in Edit Multiple Frames, hide selection boxes and show only a small
+            // unfilled pivot circle on each selected symbol instance or group (#592).
+            for (it, b) in shown.iter().filter(|(it, _)| sel.contains(it)) {
+                if b.is_empty() {
+                    continue;
+                }
+                let el = app.s.timeline().layer(it.layer).and_then(|l| l.keyframe_starting_at(it.frame).and_then(|i| l.keyframes.get(i))).and_then(|k| k.elements.iter().find(|e| e.id == it.element));
+                if let Some(e) = el
+                    && matches!(e.kind, anicraft_engine::doc::ElementKind::Symbol { .. } | anicraft_engine::doc::ElementKind::Group { .. })
+                {
+                    let at = e.pivot().map(|p| e.transform.apply(p)).filter(|p| p.is_finite()).unwrap_or_else(|| b.center());
+                    painter.circle_stroke(to_screen(at), crate::stage::DRAG_PIVOT_RADIUS, Stroke::new(1.0, T.ink));
+                }
+            }
         }
     }
     if let Drag::MultiMarquee { start, cur } = app.drag {

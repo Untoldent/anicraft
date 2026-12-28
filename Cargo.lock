@@ -339,6 +339,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
  "wasm-bindgen-test",
  "wat",
@@ -356,7 +357,7 @@ dependencies = [
  "anicraft-xml",
  "craft-cfb",
  "craft-xfl",
- "craft-xml",
+ "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=ac3014720fcd6be775fcb45f18463cc8ef5657cf)",
  "thiserror 2.0.21",
 ]
 
@@ -458,6 +459,7 @@ name = "anicraft-text"
 version = "0.4.0"
 dependencies = [
  "anicraft-geom",
+ "craft-font-catalog",
  "craft-text",
  "fontdb",
  "harfrust 0.12.0",
@@ -486,7 +488,7 @@ name = "anicraft-xml"
 version = "0.4.0"
 dependencies = [
  "craft-xfl",
- "craft-xml",
+ "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=ac3014720fcd6be775fcb45f18463cc8ef5657cf)",
  "thiserror 2.0.21",
 ]
 
@@ -1570,7 +1572,7 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=ab3f6a7693b1012044e97451f6c4ac07919c92d5#ab3f6a7693b1012044e97451f6c4ac07919c92d5"
 dependencies = [
  "craft-media",
- "craft-xml",
+ "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=ab3f6a7693b1012044e97451f6c4ac07919c92d5)",
  "log",
  "symphonia",
  "thiserror 2.0.21",
@@ -1828,7 +1830,7 @@ dependencies = [
  "craft-i18n",
  "craft-tracked",
  "craft-ui-macros",
- "craft-xml",
+ "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=ab3f6a7693b1012044e97451f6c4ac07919c92d5)",
  "egui",
  "serde",
  "serde_json",
@@ -1990,7 +1992,7 @@ source = "git+https://github.com/storytold/craft-libs?rev=ab3f6a7693b1012044e974
 dependencies = [
  "craft-geom",
  "craft-pathops",
- "craft-xml",
+ "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=ab3f6a7693b1012044e97451f6c4ac07919c92d5)",
  "flate2",
  "kurbo",
  "quick-xml 0.41.0",
@@ -2306,9 +2308,9 @@ dependencies = [
 [[package]]
 name = "craft-xfl"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=ab3f6a7693b1012044e97451f6c4ac07919c92d5#ab3f6a7693b1012044e97451f6c4ac07919c92d5"
+source = "git+https://github.com/storytold/craft-libs?rev=ac3014720fcd6be775fcb45f18463cc8ef5657cf#ac3014720fcd6be775fcb45f18463cc8ef5657cf"
 dependencies = [
- "craft-xml",
+ "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=ac3014720fcd6be775fcb45f18463cc8ef5657cf)",
  "miniz_oxide 0.8.9",
  "thiserror 2.0.21",
 ]
@@ -2317,6 +2319,16 @@ dependencies = [
 name = "craft-xml"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=ab3f6a7693b1012044e97451f6c4ac07919c92d5#ab3f6a7693b1012044e97451f6c4ac07919c92d5"
+dependencies = [
+ "quick-xml 0.41.0",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-xml"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=ac3014720fcd6be775fcb45f18463cc8ef5657cf#ac3014720fcd6be775fcb45f18463cc8ef5657cf"
 dependencies = [
  "quick-xml 0.41.0",
  "serde",
@@ -6949,7 +6961,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.52.0",
