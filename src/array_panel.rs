@@ -1488,34 +1488,49 @@ fn count_wheel(ui: &Ui, response: &egui::Response, count: &mut u32, limit: u32) 
 // needs another hit test when the pointer moves away or changes axes.
 pub(crate) fn needs_wheel_hit(ui: &Ui, id: Id) -> bool {
     ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. })))
-        || ui.data(|d| d.get_temp::<(Id, f32)>(id).is_some())
+        || ui.data(|d| d.get_temp::<WheelRemainder>(id)).is_some()
+}
+
+// The partial wheel motion a control keeps between frames, and the frame it was last drawn in.
+#[derive(Clone, Copy)]
+struct WheelRemainder {
+    owner: Id,
+    points: f32,
+    frame: u64,
 }
 
 // Some(0) still owns the wheel, including partial steps and momentum.
 pub(crate) fn wheel_steps(ui: &Ui, id: Id, target: Option<Id>) -> Option<i32> {
     const POINTS_PER_STEP: f32 = 40.0;
     const MAX_POINTS_PER_PASS: f32 = 8.0 * POINTS_PER_STEP;
+    let frame = ui.ctx().cumulative_frame_nr();
     let target = target.filter(|_| !egui::Popup::is_any_open(ui.ctx()) && focused_text(ui.ctx()).is_none()
         && !ui.input(|i| i.pointer.any_down()));
-    let remainder = match ui.data(|d| d.get_temp::<(Id, f32)>(id)) {
-        Some((owner, points)) if Some(owner) == target => points,
+    // Motion counts only toward the frame it was kept in, or the very next one: a discarded pass
+    // re-runs the same frame number. A control hidden in between (its section collapsed, the panel
+    // closed) drops what it kept.
+    let remainder = match ui.data(|d| d.get_temp::<WheelRemainder>(id)) {
+        Some(r) if Some(r.owner) == target && (r.frame == frame || r.frame.checked_add(1) == Some(frame)) => Some(r.points),
         Some(_) => {
-            ui.data_mut(|d| d.remove::<(Id, f32)>(id));
-            0.0
+            ui.data_mut(|d| d.remove::<WheelRemainder>(id));
+            None
         }
-        None => 0.0,
+        None => None,
     };
     let target = target?;
+    let keep = |ui: &Ui, points: f32| ui.data_mut(|d| d.insert_temp(id, WheelRemainder { owner: target, points, frame }));
 
     // Count raw motion once. Smooth deltas include interpolated passes and
-    // momentum, neither of which is another deliberate step.
+    // momentum, neither of which is another deliberate step. Zoom-modified
+    // events are the Stage's: they stay in the input and count nothing.
+    let zoom = ui.ctx().options(|o| o.input_options.zoom_modifier);
     let mut points = 0.0;
     let mut lines = 0.0;
     let mut handled = false;
     ui.input_mut(|input| {
         input.events.retain(|event| {
-            let egui::Event::MouseWheel { unit, delta, phase, source, .. } = event else { return true };
-            if !delta.y.is_finite() || delta.y == 0.0 { return true; }
+            let egui::Event::MouseWheel { unit, delta, phase, source, modifiers } = event else { return true };
+            if modifiers.matches_any(zoom) || !delta.y.is_finite() || delta.y == 0.0 { return true; }
             handled = true;
             if *phase == egui::TouchPhase::Move && *source != egui::MouseWheelSource::Momentum {
                 match unit {
@@ -1530,17 +1545,21 @@ pub(crate) fn wheel_steps(ui: &Ui, id: Id, target: Option<Id>) -> Option<i32> {
             input.smooth_scroll_delta = egui::Vec2::ZERO;
         }
     });
-    if !handled { return None; }
+    if !handled {
+        // No count motion this frame, but the control is drawn, so its partial motion waits on.
+        if let Some(points) = remainder { keep(ui, points); }
+        return None;
+    }
     let tail = count_wheel_tail(ui.ctx());
     // Retain partial motion in points so single-point events add up exactly.
-    let total = remainder + lines * POINTS_PER_STEP + points.clamp(-MAX_POINTS_PER_PASS, MAX_POINTS_PER_PASS);
+    let total = remainder.unwrap_or(0.0) + lines * POINTS_PER_STEP + points.clamp(-MAX_POINTS_PER_PASS, MAX_POINTS_PER_PASS);
     let remaining = total % POINTS_PER_STEP;
     ui.data_mut(|d| {
         d.insert_temp(tail, true);
         if remaining == 0.0 {
-            d.remove::<(Id, f32)>(id);
+            d.remove::<WheelRemainder>(id);
         } else {
-            d.insert_temp(id, (target, remaining));
+            d.insert_temp(id, WheelRemainder { owner: target, points: remaining, frame });
         }
     });
     Some((total / POINTS_PER_STEP) as i32)
@@ -3334,6 +3353,51 @@ mod tests {
         assert!(app.view.zoom > zoom, "the zoom wheel did not zoom the Stage");
         assert_eq!(app.array_panel.settings.as_ref().unwrap().count, count, "the zoom wheel edited the count");
         assert_eq!(app.s.selection.len(), selected);
+    }
+
+    // A wheel over a panel count control with the given modifiers; Ctrl or Cmd is the zoom gesture.
+    fn control_wheel(ctx: &egui::Context, app: &mut App, label: &str, y: f32, modifiers: Modifiers) {
+        let r = nodes(ctx, app).into_iter()
+            .find(|(_, n)| n.label() == Some(label) && n.numeric_value().is_some()).unwrap().1.bounds().unwrap();
+        let pos = pos2(((r.x0 + r.x1) / 2.0) as f32, ((r.y0 + r.y1) / 2.0) as f32);
+        frame(ctx, app, vec![Event::PointerMoved(pos), Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, y), modifiers,
+            phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel,
+        }]);
+    }
+
+    #[test]
+    fn zoom_wheel_over_a_panel_count_neither_counts_nor_spends_partial_motion() {
+        use egui::MouseWheelUnit::Point;
+        let (mut app, ctx) = linear_app();
+        app.array_panel.select_mode(&mut app.s, Some(Mode::Linear));
+        nodes(&ctx, &mut app);
+        let count = |app: &App| app.array_panel.settings.as_ref().unwrap().count;
+        let before = count(&app);
+        wheel_at(&ctx, &mut app, "Instances", Point, 20.0);
+        assert_eq!(count(&app), before);
+        control_wheel(&ctx, &mut app, "Instances", 40.0, Modifiers::COMMAND);
+        assert_eq!(count(&app), before, "the zoom wheel edited the count");
+        // The 20 points kept before the zoom still complete a step with the next plain wheel.
+        wheel_at(&ctx, &mut app, "Instances", Point, 20.0);
+        assert_eq!(count(&app), before + 1, "the zoom wheel spent the partial motion");
+    }
+
+    #[test]
+    fn partial_panel_motion_does_not_finish_a_gesture_after_the_control_is_hidden() {
+        use egui::MouseWheelUnit::Point;
+        let (mut app, ctx) = linear_app();
+        app.array_panel.select_mode(&mut app.s, Some(Mode::Linear));
+        nodes(&ctx, &mut app);
+        let count = |app: &App| app.array_panel.settings.as_ref().unwrap().count;
+        let before = count(&app);
+        wheel_at(&ctx, &mut app, "Instances", Point, 20.0);
+        app.dock.close(Panel::Array);
+        nodes(&ctx, &mut app);
+        app.show_panel(Panel::Array);
+        nodes(&ctx, &mut app);
+        wheel_at(&ctx, &mut app, "Instances", Point, 20.0);
+        assert_eq!(count(&app), before, "motion from before the panel closed finished a step");
     }
 
     #[test]

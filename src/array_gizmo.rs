@@ -549,13 +549,10 @@ fn editable(app: &App, ui: &Ui) -> bool {
 pub(crate) fn wheel(app: &mut App, ui: &Ui, pointer: Option<Pos2>, project: impl FnOnce(&App) -> Option<Affine>) -> bool {
     let id = Id::unique(("array_gizmo_wheel", ui.ctx().viewport_id()));
     if !crate::array_panel::needs_wheel_hit(ui, id) { return false; }
-    // The zoom modifier (Ctrl or Cmd with the wheel) is the Stage's zoom gesture, so it leaves
-    // the wheel to the Stage rather than editing the count under the pointer.
-    let zoom = ui.ctx().options(|o| o.input_options.zoom_modifier);
-    let zooming = ui.input(|i| i.modifiers.matches_any(zoom)
-        || i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { modifiers, .. } if modifiers.matches_any(zoom))));
+    // Zoom-modified wheel events are left to the Stage inside `wheel_steps`, which also keeps the
+    // guide's partial motion for them, so they are not decided here.
     let target = pointer.and_then(|p| {
-        if zooming || !editable(app, ui) || app.array_panel.gizmo_drag.is_some() { return None; }
+        if !editable(app, ui) || app.array_panel.gizmo_drag.is_some() { return None; }
         let geometry = app.array_panel.gizmo_geometry()?;
         let projection = project(app)?;
         projection.inverse()?;
