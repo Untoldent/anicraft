@@ -866,6 +866,16 @@ impl Session {
             return Ok(result);
         }
         self.require_no_array_preview()?;
+        if id == "element.swap_paints" {
+            if let Some(reason) = self.swap_paints_disabled_reason() {
+                return Err(EngineError::State(reason.into()));
+            }
+            if self.selection.is_empty() {
+                // A drawing preference alone must never settle provisional artwork.
+                cmds_draw::swap_drawing_style(&mut self.style);
+                return Ok(serde_json::json!({"ok": true}));
+            }
+        }
         if id == "array.create" {
             // Reject before command dispatch can settle a provisional edit.
             self.require_spatial_array_frame()?;

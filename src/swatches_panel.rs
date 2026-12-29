@@ -25,8 +25,8 @@ const GAP: f32 = 2.0;
 /// Colour panel).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ColourTarget {
-    Stroke,
     #[default]
+    Stroke,
     Fill,
 }
 

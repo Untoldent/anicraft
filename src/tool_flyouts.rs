@@ -1165,6 +1165,36 @@ mod tests {
     }
 
     #[test]
+    fn tools_swatches_overlap_follows_shared_target_and_keyboard_activation() {
+        use crate::swatches_panel::ColourTarget;
+        let mut h = Harness::new(vec2(1390.0, 1440.0));
+        h.frame(0.01, vec![]);
+        let (fill, stroke) = h.ctx.data(|d| d.get_temp::<(Rect, Rect)>(Id::unique("test_toolbar_swatches"))).unwrap();
+        assert!(fill.left() < stroke.left() && fill.top() < stroke.top());
+        assert_eq!(h.app.colour_target, ColourTarget::Stroke);
+        let at = fill.intersect(stroke).center();
+        for target in [ColourTarget::Stroke, ColourTarget::Fill] {
+            h.app.colour_target = target;
+            h.frame(0.01, vec![Event::PointerMoved(at)]);
+            h.frame(0.01, vec![]);
+            h.pointer(at, true);
+            h.pointer(at, false);
+            assert_eq!(h.app.colour_target, target);
+            h.key(Key::Escape, Modifiers::NONE);
+        }
+        let swap = h.ctx.data(|d| d.get_temp::<Id>(Id::unique("test_swap_id"))).unwrap();
+        let before = h.app.s.style.clone();
+        h.ctx.memory_mut(|m| m.request_focus(swap));
+        h.key(Key::Space, Modifiers::NONE);
+        assert_eq!(h.app.s.style.stroke, before.fill);
+        assert_eq!(h.app.s.style.fill, before.stroke);
+        let id = h.ctx.data(|d| d.get_temp::<Id>(Id::unique("test_stroke_id"))).unwrap();
+        h.ctx.memory_mut(|m| m.request_focus(id));
+        h.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(h.app.colour_target, ColourTarget::Stroke);
+    }
+
+    #[test]
     fn tools_swatches_distinguish_none_from_black_white_and_transparent() {
         use anicraft_engine::doc::Rgba;
         use egui::{Color32, Shape};

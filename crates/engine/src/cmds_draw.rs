@@ -28,6 +28,7 @@ pub fn specs() -> Vec<CommandSpec> {
         c("element.pick", "Select at Point", "", None, "{x, y, add?: bool, view?: stage|camera, slop?: number} the topmost element there on a visible, unlocked layer; slop adds hit tolerance in stage or camera output units (default 2); `add` (Shift) adds it to the selection, or lets go of it, on any layer; with `view: camera` the point is on the movie's picture as the camera shows it (each layer through its depth)", false, pick),
         c("element.translate", "Move", "", None, "{dx, dy, snap?, from?: [x, y]} moves the selection, on every layer; with `snap` (a distance) one of its corners or ends, or its box's corners or centre (the nearest to `from`), then snaps within that distance by the snap engine's priority (ADR 0076): a point, guide, line or fill edge of the rest, the grid, a whole pixel", true, translate),
         c("element.set_transform", "Transform", "", None, "{x?, y?, sx?, sy?, rotation? (degrees)} x and y place the registration point. A new scale or rotation alone is applied about a symbol instance's transformation point when it has one (modify.transformation_point), else about the registration point", true, |s, p| s.each_layer(true, |s| set_transform(s, p))),
+        c("element.swap_paints", "Swap fill and stroke", "", None, "{} exchanges active solid paints", true, swap_paints),
         c("element.set_fill", "Fill Colour", "", None, "{color: \"#rrggbb\" | \"#rrggbbaa\" | null, or on: true | false, or alpha: 0..1 (alone: only the opacity of each selected solid fill, which keeps its colour; gradient and bitmap fills are left as they are → {changed})} (the alpha is the fill's own; 00 is a clear fill, not the same as null. on: false turns the fill off like null; on: true puts back the fill each shape had before, else the tool's fill colour. With only raw lines selected the fill goes to what they surround)", true, |s, p| s.each_layer(false, |s| set_fill(s, p))),
         c("element.set_stroke", "Stroke", "", None, "{on?: true | false (false removes the stroke like color: null; true puts back the stroke each shape had before, else the tool's), color?: \"#rrggbb\" | \"#rrggbbaa\" | null, width?, profile?: uniform|taper_both|taper_start|taper_end|bulge|pinch | [[t, left, right], ..], cap?, join?, miter?, style?, dash?, dash_offset?, dot_spacing? (as stroke.set_style)}", true, |s, p| s.each_layer(false, |s| set_stroke(s, p))),
         c("element.set_alpha", "Alpha", "", None, "{alpha: 0..1} sets the alpha multiplier and keeps the rest of the colour effect (None becomes Alpha; Brightness and Tint become Advanced below 1)", true, |s, p| s.each_layer(true, |s| set_alpha(s, p))),
@@ -485,6 +486,123 @@ enum Switch {
     /// Put back what each shape had before it was turned off, else the tool's.
     On,
     Set(Paint),
+}
+
+impl Session {
+    pub fn swap_paints_disabled_reason(&self) -> Option<&'static str> {
+        if matches!(&self.style.fill_paint, Some(p) if !matches!(p, Paint::Solid(_))) {
+            return Some("A gradient or bitmap drawing fill cannot become a stroke.");
+        }
+        if self.selection.is_empty() {
+            return None;
+        }
+        let mut seen = 0;
+        for layer in self.selected_layers() {
+            if !self.selectable(layer) || self.rig_blocked(layer).is_some() {
+                return Some("A selected layer cannot be edited.");
+            }
+            let Some(frame) = self.timeline().layer(layer).and_then(|l| l.keyframe_at(self.frame)) else {
+                return Some("Some selected artwork is unavailable at this frame.");
+            };
+            // Ordinary frames need only borrowed shape data. For a tween inspect the
+            // evaluated artwork, as the selection commands do.
+            let evaluated;
+            let elements = if frame.tween.is_some() || frame.motion.is_some() {
+                evaluated = self.elements_on(layer);
+                &evaluated[..]
+            } else {
+                &frame.elements[..]
+            };
+            for e in elements.iter().filter(|e| self.selection.contains(layer, e.id)) {
+                seen += 1;
+                let ElementKind::Shape(sh) = &e.kind else {
+                    return Some("Swap requires selected shapes.");
+                };
+                if matches!(&sh.fill, Some(p) if !matches!(p, Paint::Solid(_))) {
+                    return Some("A selected gradient or bitmap cannot become a stroke.");
+                }
+                if sh.stroke.is_some() && sh.fill.is_none() && !closed_for_swap(&sh.path) {
+                    return Some("An open selected stroke cannot become a fill.");
+                }
+            }
+        }
+        if seen != self.selection.len() {
+            return Some("Some selected artwork is unavailable at this frame.");
+        }
+        None
+    }
+}
+
+fn closed_for_swap(path: &Path) -> bool {
+    use anicraft_geom::PathCmd;
+    let mut open = false;
+    let mut closed = false;
+    for cmd in &path.cmds {
+        match cmd {
+            PathCmd::MoveTo(_) if open => return false,
+            PathCmd::MoveTo(_) => open = true,
+            PathCmd::Close => {
+                open = false;
+                closed = true;
+            }
+            _ => open = true,
+        }
+    }
+    closed && !open
+}
+
+fn swap_paints(s: &mut Session, _: &Value) -> Result<Value> {
+    if let Some(reason) = s.swap_paints_disabled_reason() {
+        return Err(EngineError::State(reason.into()));
+    }
+    let mut removed = Vec::new();
+    if !s.selection.is_empty() {
+        s.each_layer(true, |s| {
+            let style = s.style.clone();
+            let mut restored = std::collections::HashMap::new();
+            for id in s.selection.on(s.layer) {
+                if let Some(stroke) = s.paint_memory.strokes.get(&id) {
+                    restored.insert(id, stroke.clone());
+                }
+            }
+            let count = s.selection.len();
+            let elements = s.selected_elements_mut()?;
+            if elements.len() != count {
+                return Err(EngineError::State("Some selected artwork is unavailable at this frame.".into()));
+            }
+            for e in elements {
+                let ElementKind::Shape(sh) = &mut e.kind else { return Err(EngineError::State("Swap requires selected shapes.".into())) };
+                let stroke = sh.stroke.take();
+                let fill = sh.fill.take();
+                sh.fill = stroke.as_ref().map(|st| Paint::Solid(st.color));
+                match fill {
+                    Some(Paint::Solid(color)) => {
+                        let mut st = stroke.or_else(|| restored.remove(&e.id)).unwrap_or_else(|| style.new_stroke(color, style.stroke_width));
+                        st.color = color;
+                        sh.stroke = Some(st);
+                        if sh.fill.is_none() {
+                            removed.push((e.id, Some(Paint::Solid(color)), None));
+                        }
+                    }
+                    None => removed.push((e.id, None, stroke)),
+                    _ => return Err(EngineError::State("A selected gradient or bitmap cannot become a stroke.".into())),
+                }
+            }
+            Ok(Value::Null)
+        })?;
+    }
+    for (id, fill, stroke) in removed {
+        if let Some(p) = fill { s.paint_memory.remember_fill(id, p); }
+        if let Some(st) = stroke { s.paint_memory.remember_stroke(id, st); }
+    }
+    swap_drawing_style(&mut s.style);
+    Ok(json!({"ok": true}))
+}
+
+pub(crate) fn swap_drawing_style(style: &mut crate::ToolStyle) {
+    std::mem::swap(&mut style.stroke, &mut style.fill);
+    std::mem::swap(&mut style.use_stroke, &mut style.use_fill);
+    style.fill_paint = None;
 }
 
 fn set_fill(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1516,4 +1634,101 @@ fn place_bitmap(s: &mut Session, bitmap: anicraft_doc::BitmapId, x: f32, y: f32)
     };
     s.editable_keyframe()?.elements.push(Arc::new(el));
     Ok(id)
+}
+
+#[cfg(test)]
+mod swap_paints_tests {
+    use super::*;
+
+    fn rect(s: &mut Session) -> ElementId {
+        let v = s.execute("draw.rect", &json!({"x":0,"y":0,"w":24,"h":20,"fill":"#12345680","stroke":"#abcdef40","stroke_width":4,"object":true})).unwrap();
+        ElementId(v["element"].as_u64().unwrap())
+    }
+
+    fn shape(s: &Session) -> Shape {
+        let selected = s.selected_elements();
+        let ElementKind::Shape(sh) = &selected[0].1.kind else { panic!("expected shape") };
+        sh.clone()
+    }
+
+    #[test]
+    fn swap_paints_tool_style_and_refusal() {
+        let mut s = Session::default();
+        s.style.fill = anicraft_doc::Rgba::new(0.2, 0.3, 0.4, 0.5);
+        s.style.use_fill = false;
+        s.style.lock_fill = true;
+        let before = s.style.clone();
+        let state = s.state;
+        s.execute("element.swap_paints", &json!({})).unwrap();
+        let mut expected = before.clone();
+        std::mem::swap(&mut expected.fill, &mut expected.stroke);
+        std::mem::swap(&mut expected.use_fill, &mut expected.use_stroke);
+        assert_eq!(s.style, expected);
+        assert_eq!(s.state, state);
+        for paint in [Paint::linear(Vec2::ZERO, Vec2::new(1.0, 0.0), vec![]), Paint::Bitmap { bitmap: anicraft_doc::BitmapId(1), matrix: Affine::IDENTITY, repeat: false }] {
+            s.style.fill_paint = Some(paint.clone());
+            s.style.use_fill = false;
+            let before = s.style.clone();
+            assert!(s.execute("element.swap_paints", &json!({})).is_err());
+            assert_eq!(s.style, before);
+            assert_eq!(s.state, state);
+
+            let mut selected = Session::default();
+            rect(&mut selected);
+            let mut elements = selected.selected_elements_mut().unwrap();
+            let ElementKind::Shape(sh) = &mut elements[0].kind else { panic!("expected shape") };
+            sh.fill = Some(paint);
+            let before = selected.doc.clone();
+            assert!(selected.execute("element.swap_paints", &json!({})).is_err());
+            assert_eq!(selected.doc, before);
+        }
+    }
+
+    #[test]
+    fn swap_paints_closed_shape_and_checkbox_memory() {
+        for off in [None, Some("element.set_fill"), Some("element.set_stroke")] {
+            let mut s = Session::default();
+            let id = rect(&mut s);
+            s.select_only([id]);
+            let original = shape(&s);
+            if let Some(cmd) = off { s.execute(cmd, &json!({"on":false})).unwrap(); }
+            let before = s.doc.clone();
+            let steps = s.history().undo_len();
+            let old = shape(&s);
+            s.execute("element.swap_paints", &json!({})).unwrap();
+            assert_eq!(s.history().undo_len(), steps + 1);
+            let swapped = shape(&s);
+            assert_eq!(swapped.fill, old.stroke.as_ref().map(|st| Paint::Solid(st.color)));
+            assert_eq!(old.fill, swapped.stroke.as_ref().map(|st| Paint::Solid(st.color)));
+            if let Some(mut st) = swapped.stroke {
+                let saved = original.stroke.as_ref().unwrap();
+                st.color = saved.color;
+                assert_eq!(&st, saved);
+            }
+            let after = s.doc.clone();
+            s.undo().unwrap();
+            assert_eq!(s.doc, before);
+            s.redo().unwrap();
+            assert_eq!(s.doc, after);
+            if let Some(cmd) = off {
+                s.undo().unwrap();
+                s.execute(cmd, &json!({"on":true})).unwrap();
+                assert_eq!(shape(&s), original);
+            }
+        }
+    }
+
+    #[test]
+    fn swap_paints_open_raw_line_refuses_the_whole_selection() {
+        let mut s = Session::default();
+        let valid = rect(&mut s);
+        let line = s.execute("draw.line", &json!({"x0":40,"y0":0,"x1":60,"y1":0,"object":false})).unwrap();
+        let line = ElementId(line["element"].as_u64().unwrap());
+        for ids in [vec![line], vec![valid, line]] {
+            s.select_only(ids);
+            let before = (s.doc.clone(), s.style.clone(), s.selection.clone(), s.state);
+            assert!(s.execute("element.swap_paints", &json!({})).is_err());
+            assert_eq!((s.doc.clone(), s.style.clone(), s.selection.clone(), s.state), before);
+        }
+    }
 }

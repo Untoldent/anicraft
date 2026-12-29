@@ -158,13 +158,22 @@ Dragged points and selections snap to points, lines and fill edges within 10 pix
 /// the tools' (what they draw next) and, with shapes selected, theirs too.
 fn tool_swatches(app: &mut App, ui: &mut egui::Ui) {
     let (r, _) = ui.allocate_exact_size(vec2(TOOL_BUTTON, TOOL_BUTTON), Sense::hover());
-    let back = Rect::from_min_size(r.left_top() + vec2(14.0, 14.0), vec2(24.0, 24.0));
-    let front = Rect::from_min_size(r.left_top() + vec2(2.0, 2.0), vec2(24.0, 24.0));
-    // The fill first, so the stroke's frame (on top) takes the clicks where they overlap.
-    let fill_resp = ui.interact(back, ui.scope_id().with("tool_fill"), Sense::click());
-    let stroke_resp = ui.interact(front, ui.scope_id().with("tool_stroke"), Sense::click());
+    let fill_rect = Rect::from_min_size(r.left_top() + vec2(2.0, 2.0), vec2(24.0, 24.0));
+    let stroke_rect = fill_rect.translate(vec2(12.0, 12.0));
+    let fill_front = app.colour_target == crate::swatches_panel::ColourTarget::Fill;
+    let order = [!fill_front, fill_front];
     #[cfg(test)]
-    ui.ctx().data_mut(|d| d.insert_temp(Id::unique("test_toolbar_swatches"), (back, front)));
+    ui.ctx().data_mut(|d| d.insert_temp(Id::unique("test_toolbar_swatches"), (fill_rect, stroke_rect)));
+    let responses = order.map(|fill| {
+        let (rect, key) = if fill { (fill_rect, "tool_fill") } else { (stroke_rect, "tool_stroke") };
+        (fill, ui.interact(rect, ui.scope_id().with(key), Sense::click()))
+    });
+    #[cfg(test)]
+    ui.ctx().data_mut(|d| {
+        for (fill, resp) in &responses {
+            d.insert_temp(Id::unique(if *fill { "test_fill_id" } else { "test_stroke_id" }), resp.id);
+        }
+    });
     let st = &app.s.style;
     let hot = |r: &egui::Response| if r.hovered() { T.selection } else { T.border };
     let paint_slash = |rect: Rect| {
@@ -172,25 +181,31 @@ fn tool_swatches(app: &mut App, ui: &mut egui::Ui) {
         let inset = rect.shrink(side * 0.15);
         ui.painter().line_segment([inset.right_top(), inset.left_bottom()], Stroke::new(side * 0.1, Color32::RED));
     };
-    if st.use_fill {
-        ui.painter().rect_filled(back, T.rc(), to_color32(st.fill));
-    } else {
-        ui.painter().rect_filled(back, T.rc(), Color32::WHITE);
-        paint_slash(back);
+    for (fill, resp) in &responses {
+        let rect = resp.rect;
+        let border = Stroke::new(1.0, hot(resp));
+        if *fill {
+            ui.painter().rect_filled(rect, T.rc(), if st.use_fill { to_color32(st.fill) } else { Color32::WHITE });
+            if !st.use_fill { paint_slash(rect); }
+        } else {
+            let ring = rect.shrink(1.0);
+            let radius = (T.rc() - 1.0).max(0.0);
+            let ink = Stroke::new(5.0, if st.use_stroke { to_color32(st.stroke) } else { Color32::WHITE });
+            ui.painter().rect_filled(rect, T.rc(), T.panel);
+            ui.painter().rect_stroke(ring, radius, ink, StrokeKind::Inside);
+            if !st.use_stroke { paint_slash(rect); }
+            let hole = ring.shrink(ink.width);
+            let inner_radius = (radius - ink.width).max(0.0);
+            ui.painter().rect_filled(hole, inner_radius, T.panel);
+            ui.painter().rect_stroke(hole, inner_radius, border, StrokeKind::Inside);
+        }
+        ui.painter().rect_stroke(rect, T.rc(), border, StrokeKind::Inside);
     }
-    ui.painter().rect_stroke(back, T.rc(), Stroke::new(1.0, hot(&fill_resp)), StrokeKind::Inside);
-    let ring = front.shrink(1.0);
-    let ink = Stroke::new(5.0, if st.use_stroke { to_color32(st.stroke) } else { Color32::WHITE });
-    ui.painter().rect_filled(front, T.rc(), T.panel);
-    ui.painter().rect_stroke(ring, T.rc(), ink, StrokeKind::Inside);
-    if !st.use_stroke {
-        paint_slash(front);
-        ui.painter().rect_filled(ring.shrink(ink.width), (T.rc() - ink.width).max(0.0), T.panel);
-    }
-    ui.painter().rect_stroke(front, T.rc(), Stroke::new(1.0, hot(&stroke_resp)), StrokeKind::Inside);
-    for (fill, resp) in [(true, fill_resp), (false, stroke_resp)] {
+    let swap_rect = Rect::from_min_max(pos2(fill_rect.right(), fill_rect.top()), pos2(stroke_rect.right(), stroke_rect.top()));
+    swap_button(app, ui, Some(swap_rect));
+    for (fill, resp) in responses {
         let name = if fill { tr!("Fill colour") } else { tr!("Stroke colour") };
-        a11y::control(ui, &resp, Role::ColorWell, name, None);
+        a11y::control(ui, &resp, Role::ColorWell, name, Some(fill == fill_front));
         let resp = resp.on_hover_text(if fill { tr!("Fill colour: click to pick the colour and how clear it is. Each stop of a gradient has its own.") } else { tr!("Stroke colour: click to pick the colour and how clear it is") });
         // As in Animate, the square clicked last is the one swatches set (ADR 0078).
         if resp.clicked() {
@@ -671,6 +686,38 @@ fn with_alpha(c: [u8; 3], a: f32) -> Rgba {
     Rgba::new(f32::from(c[0]) / 255.0, f32::from(c[1]) / 255.0, f32::from(c[2]) / 255.0, a)
 }
 
+fn swap_button(app: &mut App, ui: &mut egui::Ui, rect: Option<Rect>) {
+    let reason = app.s.swap_paints_disabled_reason();
+    let response = if let Some(rect) = rect {
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        if reason.is_some() {
+            child.disable();
+        }
+        {
+            let ui = &mut child;
+            let resp = ui.interact(rect, ui.scope_id().with("tool_swap"), Sense::click());
+            #[cfg(test)]
+            ui.ctx().data_mut(|d| d.insert_temp(Id::unique("test_swap_id"), resp.id));
+            let ink = ui.style().interact(&resp).fg_stroke;
+            let p = |x, y| rect.min + vec2(x, y);
+            for (x, y, dir) in [(2.0, 8.0, 1.0), (10.0, 4.0, -1.0)] {
+                ui.painter().line_segment([p(x, y), p(x + dir * 8.0, y)], ink);
+                ui.painter().line_segment([p(x, y), p(x + dir * 2.0, y - 2.0)], ink);
+                ui.painter().line_segment([p(x, y), p(x + dir * 2.0, y + 2.0)], ink);
+            }
+            a11y::control(ui, &resp, Role::Button, tr!("Swap fill and stroke"), None);
+            resp
+        }
+    } else {
+        ui.add_enabled(reason.is_none(), egui::Button::new(tr!("Swap")))
+    };
+    if let Some(reason) = reason {
+        response.on_disabled_hover_text(crate::i18n::t(reason));
+    } else if response.on_hover_text(tr!("Swap the stroke and fill colours")).clicked() {
+        app.run("element.swap_paints", json!({}));
+    }
+}
+
 /// The Colour panel (ADR 0075): the stroke and fill colours new drawing uses, and, with
 /// something selected, the selection's (one undo step per change), with Swap and Black and
 /// White as in Animate.
@@ -702,10 +749,7 @@ pub(crate) fn colour_panel(app: &mut App, ui: &mut egui::Ui) {
     });
     let mut undo = tr_noop!("Colour");
     ui.horizontal_wrapped(|ui| {
-        if ui.button(tr!("Swap")).on_hover_text(tr!("Swap the stroke and fill colours")).clicked() {
-            (stroke, fill) = (fill, stroke);
-            (stroke_changed, fill_changed, undo) = (true, true, tr_noop!("Swap Colours"));
-        }
+        swap_button(app, ui, None);
         if ui.button(tr!("Black and White")).on_hover_text(tr!("A black stroke and a white fill")).clicked() {
             (stroke, fill) = ([0, 0, 0, 255], [255, 255, 255, 255]);
             (stroke_changed, fill_changed, undo) = (true, true, tr_noop!("Black and White"));

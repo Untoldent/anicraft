@@ -91,8 +91,8 @@ MCP and scripts.
   (…) imports, exports, loads the defaults and clears.
 * **Stroke or fill is one shared choice**, `App::colour_target` (view state): set by clicking
   the Tools panel's Stroke or Fill square or the Colour panel's, or the "Swatches set the
-  Stroke / Fill" toggle shown in both the Colour and the Swatches panels. A new user who never
-  touches it gets Fill.
+  Stroke / Fill" toggle shown in both the Colour and the Swatches panels. Each session starts with Stroke active. Fill stays northwest and Stroke southeast;
+  the active swatch is drawn and hit-tested in front.
 * **The pickers show the document's swatches**: the colour picker's Swatches view has a
   "Document swatches" row (solid colours, three rows at most, names on hover) under the recent
   colours, and the fill picker has a row of the document's gradient swatches under its type row.

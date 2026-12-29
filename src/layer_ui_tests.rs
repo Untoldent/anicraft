@@ -396,7 +396,7 @@ fn the_movie_explorer_list_reaches_the_bottom_of_its_pane() {
 /// picker (the stroke's square lies over a corner of the fill's, and each takes its own clicks).
 #[test]
 fn the_fill_and_stroke_squares_open_their_colour_pickers() {
-    for (square, corner, picker) in [("Fill colour", 1.0, "Fill colour picker"), ("Stroke colour", 0.0, "Colour picker")] {
+    for (square, corner, picker) in [("Fill colour", 0.0, "Fill colour picker"), ("Stroke colour", 1.0, "Colour picker")] {
         let (mut app, ctx) = opened_with_tree();
         // A window tall enough to show the squares under the last tool.
         let tall = 1400.0;
