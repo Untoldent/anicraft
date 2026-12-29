@@ -513,7 +513,12 @@ impl Session {
             } else {
                 &frame.elements[..]
             };
-            for e in elements.iter().filter(|e| self.selection.contains(layer, e.id)) {
+            let selected = elements.iter().filter(|e| self.selection.contains(layer, e.id)).map(Arc::as_ref);
+            let paired = match raw_outline_colours(selected.clone()) {
+                Ok(plan) => plan,
+                Err(reason) => return Some(reason),
+            };
+            for e in selected {
                 seen += 1;
                 let ElementKind::Shape(sh) = &e.kind else {
                     return Some("Swap requires selected shapes.");
@@ -521,7 +526,7 @@ impl Session {
                 if matches!(&sh.fill, Some(p) if !matches!(p, Paint::Solid(_))) {
                     return Some("A selected gradient or bitmap cannot become a stroke.");
                 }
-                if sh.stroke.is_some() && sh.fill.is_none() && !closed_for_swap(&sh.path) {
+                if sh.stroke.is_some() && sh.fill.is_none() && !paired.contains_key(&e.id) && !closed_for_swap(&sh.path) {
                     return Some("An open selected stroke cannot become a fill.");
                 }
             }
@@ -531,6 +536,79 @@ impl Session {
         }
         None
     }
+}
+
+// Canonical straight segments in layer space. Exact matches keep nearby or crossing
+// lines out of the outline. Normalise signed zero before comparing coordinate bits.
+type Edge = [[u32; 2]; 2];
+
+fn straight_edges(path: &Path, transform: &Affine) -> Option<Vec<Edge>> {
+    use anicraft_geom::PathCmd;
+    let point = |v| {
+        let p = transform.apply(v);
+        [p.x, p.y].map(|x| if x == 0.0 { 0 } else { x.to_bits() })
+    };
+    let (mut first, mut last) = (None, None);
+    let mut edges = Vec::new();
+    for cmd in &path.cmds {
+        let next = match *cmd {
+            PathCmd::MoveTo(v) => {
+                first = Some(point(v));
+                last = first;
+                continue;
+            }
+            PathCmd::LineTo(v) => point(v),
+            PathCmd::Close => first?,
+            _ => return None,
+        };
+        let prev = last?;
+        if prev != next {
+            edges.push([prev.min(next), prev.max(next)]);
+        }
+        last = Some(next);
+    }
+    Some(edges)
+}
+
+// A raw polygon and its separate outline keep their original roles and geometry.
+// Pair only complete boundaries with one stroke colour and unambiguous ownership.
+fn raw_outline_colours<'a>(selected: impl Iterator<Item = &'a Element> + Clone) -> std::result::Result<std::collections::HashMap<ElementId, anicraft_doc::Rgba>, &'static str> {
+    use std::collections::HashMap;
+    const PARTIAL: &str = "Select a complete outline with one stroke colour to swap its fill and stroke.";
+    let mut strokes = HashMap::new();
+    let mut sizes = HashMap::new();
+    for e in selected.clone() {
+        let Some(sh) = crate::merge::mergeable(e) else { continue };
+        if let (None, Some(st)) = (&sh.fill, &sh.stroke)
+            && let Some(edges) = straight_edges(&sh.path, &e.transform)
+        {
+            sizes.insert(e.id, edges.len());
+            for edge in edges {
+                strokes.entry(edge).and_modify(|owner| *owner = None).or_insert(Some((e.id, st.color)));
+            }
+        }
+    }
+    let mut plan = HashMap::new();
+    if strokes.is_empty() { return Ok(plan); }
+    for e in selected {
+        let Some(sh) = crate::merge::mergeable(e) else { continue };
+        let (Some(Paint::Solid(fill)), None) = (&sh.fill, &sh.stroke) else { continue };
+        let Some(edges) = straight_edges(&sh.path, &e.transform) else { continue };
+        if !edges.iter().any(|edge| strokes.contains_key(edge)) { continue; }
+        let mut counts = HashMap::new();
+        let mut colour = None;
+        let mut used = HashSet::new();
+        for edge in edges {
+            let (id, ink) = strokes.get(&edge).copied().flatten().ok_or(PARTIAL)?;
+            if !used.insert(edge) || colour.replace(ink).is_some_and(|prev| prev != ink) { return Err(PARTIAL); }
+            *counts.entry(id).or_insert(0usize) += 1;
+        }
+        for (id, count) in counts {
+            if sizes.get(&id) != Some(&count) || plan.insert(id, *fill).is_some() { return Err(PARTIAL); }
+        }
+        if let Some(ink) = colour { plan.insert(e.id, ink); }
+    }
+    Ok(plan)
 }
 
 fn closed_for_swap(path: &Path) -> bool {
@@ -570,8 +648,13 @@ fn swap_paints(s: &mut Session, _: &Value) -> Result<Value> {
             if elements.len() != count {
                 return Err(EngineError::State("Some selected artwork is unavailable at this frame.".into()));
             }
+            let paired = raw_outline_colours(elements.iter().map(|e| &**e)).map_err(|reason| EngineError::State(reason.into()))?;
             for e in elements {
                 let ElementKind::Shape(sh) = &mut e.kind else { return Err(EngineError::State("Swap requires selected shapes.".into())) };
+                if let Some(&colour) = paired.get(&e.id) {
+                    if let Some(st) = &mut sh.stroke { st.color = colour; } else { sh.fill = Some(Paint::Solid(colour)); }
+                    continue;
+                }
                 let stroke = sh.stroke.take();
                 let fill = sh.fill.take();
                 sh.fill = stroke.as_ref().map(|st| Paint::Solid(st.color));
@@ -1715,6 +1798,53 @@ mod swap_paints_tests {
                 s.execute(cmd, &json!({"on":true})).unwrap();
                 assert_eq!(shape(&s), original);
             }
+        }
+    }
+
+    #[test]
+    fn swap_paints_selected_raw_rectangle_preserves_pieces_and_history() {
+        let mut s = Session::default();
+        s.execute("draw.rect", &json!({"x":20,"y":20,"w":80,"h":50,"object":false,"fill":"#ff0000","stroke":"#0000ff","stroke_width":4})).unwrap();
+        s.execute("edit.deselect", &json!({})).unwrap();
+        s.execute("element.select_connected", &json!({"x":55,"y":45})).unwrap();
+        let before = s.doc.clone();
+        let selected = s.selected_elements();
+        assert!(selected.len() > 1);
+        let steps = s.history().undo_len();
+        assert_eq!(s.swap_paints_disabled_reason(), None);
+        s.execute("element.swap_paints", &json!({})).unwrap();
+        let after = s.doc.clone();
+        assert_eq!(s.history().undo_len(), steps + 1);
+        let swapped = s.selected_elements();
+        assert_eq!(swapped.len(), selected.len());
+        for ((_, old), (_, new)) in selected.iter().zip(swapped) {
+            let (ElementKind::Shape(a), ElementKind::Shape(b)) = (&old.kind, &new.kind) else { panic!("raw pieces") };
+            let mut expected = a.clone();
+            if let Some(st) = &mut expected.stroke {
+                st.color = anicraft_doc::Rgba::hex(0xff0000);
+            } else {
+                expected.fill = Some(Paint::Solid(anicraft_doc::Rgba::hex(0x0000ff)));
+            }
+            assert_eq!(new.id, old.id);
+            assert_eq!(*b, expected);
+        }
+        s.undo().unwrap();
+        assert_eq!(s.doc, before);
+        s.redo().unwrap();
+        assert_eq!(s.doc, after);
+
+        // A partial boundary is not a paint pair. A refusal must leave both
+        // drawing settings and artwork at the state in which Swap was requested.
+        let omit = selected.iter().find(|(_, e)| matches!(&e.kind, ElementKind::Shape(sh) if sh.stroke.is_some())).unwrap().1.id;
+        let remaining: Vec<_> = selected.iter().map(|(_, e)| e.id).filter(|id| *id != omit).collect();
+        if remaining.len() > 1 {
+            s.select_only(remaining);
+            let style = s.style.clone();
+            assert!(s.swap_paints_disabled_reason().is_some());
+            assert!(s.execute("element.swap_paints", &json!({})).is_err());
+            assert_eq!(s.doc, after);
+            assert_eq!(s.style, style);
+            assert_eq!(s.history().undo_len(), steps + 1);
         }
     }
 

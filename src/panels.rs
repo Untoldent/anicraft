@@ -185,21 +185,19 @@ fn tool_swatches(app: &mut App, ui: &mut egui::Ui) {
         let rect = resp.rect;
         let border = Stroke::new(1.0, hot(resp));
         if *fill {
-            ui.painter().rect_filled(rect, T.rc(), if st.use_fill { to_color32(st.fill) } else { Color32::WHITE });
+            let pigment = if st.use_fill { to_color32(st.fill) } else { Color32::WHITE };
+            ui.painter().rect(rect, T.rc(), pigment, border, StrokeKind::Inside);
             if !st.use_fill { paint_slash(rect); }
         } else {
-            let ring = rect.shrink(1.0);
-            let radius = (T.rc() - 1.0).max(0.0);
-            let ink = Stroke::new(5.0, if st.use_stroke { to_color32(st.stroke) } else { Color32::WHITE });
+            // One outer contour for the pigment and its outline. Punch out the hole
+            // with a second filled contour so a thick stroke cannot leave corner wedges.
+            let pigment = if st.use_stroke { to_color32(st.stroke) } else { Color32::WHITE };
             ui.painter().rect_filled(rect, T.rc(), T.panel);
-            ui.painter().rect_stroke(ring, radius, ink, StrokeKind::Inside);
+            ui.painter().rect(rect, T.rc(), pigment, border, StrokeKind::Inside);
             if !st.use_stroke { paint_slash(rect); }
-            let hole = ring.shrink(ink.width);
-            let inner_radius = (radius - ink.width).max(0.0);
-            ui.painter().rect_filled(hole, inner_radius, T.panel);
-            ui.painter().rect_stroke(hole, inner_radius, border, StrokeKind::Inside);
+            let inset = 6.0;
+            ui.painter().rect(rect.shrink(inset), (T.rc() - inset).max(0.0), T.panel, border, StrokeKind::Inside);
         }
-        ui.painter().rect_stroke(rect, T.rc(), border, StrokeKind::Inside);
     }
     let swap_rect = Rect::from_min_max(pos2(fill_rect.right(), fill_rect.top()), pos2(stroke_rect.right(), stroke_rect.top()));
     swap_button(app, ui, Some(swap_rect));
@@ -700,11 +698,13 @@ fn swap_button(app: &mut App, ui: &mut egui::Ui, rect: Option<Rect>) {
             ui.ctx().data_mut(|d| d.insert_temp(Id::unique("test_swap_id"), resp.id));
             let ink = ui.style().interact(&resp).fg_stroke;
             let p = |x, y| rect.min + vec2(x, y);
-            for (x, y, dir) in [(2.0, 8.0, 1.0), (10.0, 4.0, -1.0)] {
-                ui.painter().line_segment([p(x, y), p(x + dir * 8.0, y)], ink);
-                ui.painter().line_segment([p(x, y), p(x + dir * 2.0, y - 2.0)], ink);
-                ui.painter().line_segment([p(x, y), p(x + dir * 2.0, y + 2.0)], ink);
-            }
+            let elbow = egui::epaint::CubicBezierShape::from_points_stroke(
+                [p(2.0, 2.5), p(8.0, 2.5), p(9.5, 4.0), p(9.5, 10.0)],
+                false, Color32::TRANSPARENT, ink,
+            );
+            ui.painter().add(elbow);
+            ui.painter().add(egui::Shape::line(vec![p(4.5, 0.5), p(2.0, 2.5), p(4.5, 4.5)], ink));
+            ui.painter().add(egui::Shape::line(vec![p(7.5, 7.5), p(9.5, 10.0), p(11.5, 7.5)], ink));
             a11y::control(ui, &resp, Role::Button, tr!("Swap fill and stroke"), None);
             resp
         }

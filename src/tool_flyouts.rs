@@ -1213,18 +1213,13 @@ mod tests {
                     if stroke.color == Color32::RED && rect.contains(*a) && rect.contains(*b) && a.x > b.x && a.y < b.y));
                 assert_eq!(slash.is_some(), !present);
                 if let Some(i) = slash {
-                    let ring = h.shapes[..i].iter().find_map(|s| match &s.shape {
-                        Shape::Rect(r) if rect.contains_rect(r.rect) && r.rect.center() == rect.center() && r.stroke.color == Color32::WHITE => Some(r),
-                        _ => None,
-                    });
-                    if rect == stroke {
-                        let ring = ring.expect("white stroke ring");
-                        let hole = ring.rect.shrink(ring.stroke.width);
-                        assert!(h.shapes[i + 1..].iter().any(|s| matches!(&s.shape, Shape::Rect(r) if r.rect == hole && r.fill == T.panel)));
-                    } else {
-                        assert!(h.shapes[..i].iter().any(|s| matches!(&s.shape, Shape::Rect(r) if r.rect == rect && r.fill == Color32::WHITE)));
-                        assert!(ring.is_none());
-                    }
+                    assert!(h.shapes[..i].iter().any(|s| matches!(&s.shape, Shape::Rect(r)
+                        if r.rect == rect && r.fill == Color32::WHITE && r.stroke.width > 0.0)));
+                    let hole = h.shapes[i + 1..].iter().any(|s| matches!(&s.shape, Shape::Rect(r)
+                        if rect.contains_rect(r.rect) && r.rect.center() == rect.center()
+                            && r.rect.width() < rect.width() && r.fill == T.panel && r.stroke.width > 0.0));
+                    assert_eq!(hole, rect == stroke);
+
                 }
             }
         }
