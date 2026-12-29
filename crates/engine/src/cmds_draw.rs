@@ -490,7 +490,7 @@ enum Switch {
 
 impl Session {
     pub fn swap_paints_disabled_reason(&self) -> Option<&'static str> {
-        if matches!(&self.style.fill_paint, Some(p) if !matches!(p, Paint::Solid(_))) {
+        if self.style.use_fill && matches!(&self.style.fill_paint, Some(p) if !matches!(p, Paint::Solid(_))) {
             return Some("A gradient or bitmap drawing fill cannot become a stroke.");
         }
         if self.selection.is_empty() {
@@ -810,9 +810,17 @@ fn swap_paints(s: &mut Session, _: &Value) -> Result<Value> {
 }
 
 pub(crate) fn swap_drawing_style(style: &mut crate::ToolStyle) {
-    std::mem::swap(&mut style.stroke, &mut style.fill);
+    if !style.use_fill && matches!(&style.fill_paint, Some(p) if !matches!(p, Paint::Solid(_))) {
+        // None has no stroke colour to contribute. An incoming solid replaces
+        // the inactive fill; the stroke remembers its own last solid colour.
+        if style.use_stroke {
+            style.set_fill_color(style.stroke);
+        }
+    } else {
+        std::mem::swap(&mut style.stroke, &mut style.fill);
+        style.fill_paint = None;
+    }
     std::mem::swap(&mut style.use_stroke, &mut style.use_fill);
-    style.fill_paint = None;
 }
 
 fn set_fill(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1877,10 +1885,23 @@ mod swap_paints_tests {
         assert_eq!(s.state, state);
         for paint in [Paint::linear(Vec2::ZERO, Vec2::new(1.0, 0.0), vec![]), Paint::Bitmap { bitmap: anicraft_doc::BitmapId(1), matrix: Affine::IDENTITY, repeat: false }] {
             s.style.fill_paint = Some(paint.clone());
-            s.style.use_fill = false;
+            s.style.use_fill = true;
             let before = s.style.clone();
             assert!(s.execute("element.swap_paints", &json!({})).is_err());
             assert_eq!(s.style, before);
+            assert_eq!(s.state, state);
+
+            s.style.use_fill = false;
+            s.style.use_stroke = false;
+            s.execute("element.swap_paints", &json!({})).unwrap();
+            assert!(!s.style.use_fill && !s.style.use_stroke);
+            assert_eq!(s.style.fill_paint.as_ref(), Some(&paint));
+            s.style.use_stroke = true;
+            let ink = s.style.stroke;
+            s.execute("element.swap_paints", &json!({})).unwrap();
+            assert!(s.style.use_fill && !s.style.use_stroke);
+            assert_eq!(s.style.fill_paint(), Paint::Solid(ink));
+            assert_eq!(s.style.stroke, ink);
             assert_eq!(s.state, state);
 
             let mut selected = Session::default();
@@ -2048,6 +2069,11 @@ mod swap_paints_tests {
             s.style.use_stroke = stroke_only;
             s.execute("draw.rect", &json!({"x":20,"y":20,"w":80,"h":50,"object":false})).unwrap();
             s.execute("edit.deselect", &json!({})).unwrap();
+            if stroke_only {
+                s.execute("paint.set_fill", &json!({"type":"linear"})).unwrap();
+                assert!(s.style.use_fill && s.style.fill_paint().is_gradient());
+                s.style.use_fill = false; // Tools Fill picker: None.
+            }
             s.execute("element.select_connected", &json!({"x":55,"y":if stroke_only {20} else {45}})).unwrap();
             assert!(!s.selection.is_empty());
             let before = s.doc.clone();
@@ -2065,6 +2091,17 @@ mod swap_paints_tests {
             assert!(!sh.path.contains(Vec2::new(105.0, 45.0), &e.transform, sh.fill_rule));
             assert_eq!(sh.fill, stroke_only.then_some(Paint::Solid(blue)));
             assert_eq!(sh.stroke.as_ref().map(|st| st.color), (!stroke_only).then_some(blue));
+            assert_eq!((s.style.use_fill, s.style.use_stroke), (stroke_only, !stroke_only));
+            assert!(s.style.fill_paint.is_none());
+            s.execute("element.swap_paints", &json!({})).unwrap();
+            assert_eq!(s.history().undo_len(), steps + 2);
+            assert_eq!((s.style.use_fill, s.style.use_stroke), (!stroke_only, stroke_only));
+            let back = shape(&s);
+            assert_eq!(back.fill, (!stroke_only).then_some(Paint::Solid(blue)));
+            assert_eq!(back.stroke.as_ref().map(|st| st.color), stroke_only.then_some(blue));
+            assert_eq!(back.path, sh.path);
+            s.undo().unwrap();
+            assert_eq!(s.doc, after);
             s.undo().unwrap();
             assert_eq!(s.doc, before);
             s.redo().unwrap();
