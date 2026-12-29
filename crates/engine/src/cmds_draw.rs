@@ -518,6 +518,10 @@ impl Session {
                 Ok(plan) => plan,
                 Err(reason) => return Some(reason),
             };
+            let outline = match outline_fill(selected.clone(), &paired) {
+                Ok(outline) => outline,
+                Err(reason) => return Some(reason),
+            };
             for e in selected {
                 seen += 1;
                 let ElementKind::Shape(sh) = &e.kind else {
@@ -526,7 +530,7 @@ impl Session {
                 if matches!(&sh.fill, Some(p) if !matches!(p, Paint::Solid(_))) {
                     return Some("A selected gradient or bitmap cannot become a stroke.");
                 }
-                if sh.stroke.is_some() && sh.fill.is_none() && !paired.contains_key(&e.id) && !closed_for_swap(&sh.path) {
+                if sh.stroke.is_some() && sh.fill.is_none() && !paired.contains_key(&e.id) && !outline.as_ref().is_some_and(|o| o.members.contains(&e.id)) && !closed_for_swap(&sh.path) {
                     return Some("An open selected stroke cannot become a fill.");
                 }
             }
@@ -611,6 +615,58 @@ fn raw_outline_colours<'a>(selected: impl Iterator<Item = &'a Element> + Clone) 
     Ok(plan)
 }
 
+/// Open runs may together describe one closed boundary. Only join an unbranched,
+/// single-colour polygon whose complete edge set is consumed by one traversal.
+struct OutlineFill {
+    keep: ElementId,
+    members: HashSet<ElementId>,
+    path: Path,
+}
+
+fn outline_fill<'a>(
+    selected: impl Iterator<Item = &'a Element>,
+    paired: &std::collections::HashMap<ElementId, anicraft_doc::Rgba>,
+) -> std::result::Result<Option<OutlineFill>, &'static str> {
+    const OPEN: &str = "Select one complete closed stroke boundary to turn it into a fill.";
+    let mut neighbours = std::collections::HashMap::<_, Vec<_>>::new();
+    let mut members = HashSet::new();
+    let mut first = None;
+    for e in selected {
+        let Some(sh) = crate::merge::mergeable(e) else { continue };
+        let (None, Some(st)) = (&sh.fill, &sh.stroke) else { continue };
+        if paired.contains_key(&e.id) || closed_for_swap(&sh.path) { continue; }
+        let (owner, colour) = *first.get_or_insert((e, st.color));
+        if st.color != colour || e.color != owner.color || sh.warp.is_some() { return Err(OPEN); }
+        let edges = straight_edges(&sh.path, &e.transform).ok_or(OPEN)?;
+        if edges.is_empty() { return Err(OPEN); }
+        for [a,b] in edges {
+            neighbours.entry(a).or_default().push(b);
+            neighbours.entry(b).or_default().push(a);
+        }
+        members.insert(e.id);
+    }
+    let Some((owner, _)) = first else { return Ok(None) };
+    if neighbours.len() < 3 || neighbours.values().any(|v| v.len() != 2) { return Err(OPEN); }
+    let start = *neighbours.keys().min().ok_or(OPEN)?;
+    let mut current = start;
+    let mut previous = None;
+    let mut points = Vec::with_capacity(neighbours.len());
+    loop {
+        points.push(Vec2::new(f32::from_bits(current[0]), f32::from_bits(current[1])));
+        let next = neighbours[&current].iter().copied().filter(|p| Some(*p) != previous).min().ok_or(OPEN)?;
+        previous = Some(current);
+        current = next;
+        if current == start { break; }
+        if points.len() == neighbours.len() { return Err(OPEN); }
+    }
+    if points.len() != neighbours.len() { return Err(OPEN); }
+    let polygon = anicraft_geom::edit::polyline_path(&points, true);
+    // Reject ambiguous/self-crossing loops; no planar merge or trial edit at hover time.
+    anicraft_geom::clip::convex_polygon(&polygon).ok_or(OPEN)?;
+    let path = polygon.transformed(&owner.transform.inverse().ok_or(OPEN)?);
+    Ok(Some(OutlineFill { keep: owner.id, members, path }))
+}
+
 fn closed_for_swap(path: &Path) -> bool {
     use anicraft_geom::PathCmd;
     let mut open = false;
@@ -643,14 +699,20 @@ fn swap_paints(s: &mut Session, _: &Value) -> Result<Value> {
                     restored.insert(id, stroke.clone());
                 }
             }
-            let count = s.selection.len();
-            let elements = s.selected_elements_mut()?;
-            if elements.len() != count {
+            let selected: HashSet<_> = s.selection.on(s.layer).into_iter().collect();
+            let frame = s.editable_keyframe()?;
+            let elements = frame.elements_mut_where(|id| selected.contains(&id));
+            if elements.len() != selected.len() {
                 return Err(EngineError::State("Some selected artwork is unavailable at this frame.".into()));
             }
             let paired = raw_outline_colours(elements.iter().map(|e| &**e)).map_err(|reason| EngineError::State(reason.into()))?;
+            let outline = outline_fill(elements.iter().map(|e| &**e), &paired).map_err(|reason| EngineError::State(reason.into()))?;
             for e in elements {
                 let ElementKind::Shape(sh) = &mut e.kind else { return Err(EngineError::State("Swap requires selected shapes.".into())) };
+                if let Some(outline) = &outline && outline.members.contains(&e.id) {
+                    if e.id != outline.keep { continue; }
+                    sh.path = Arc::new(outline.path.clone());
+                }
                 if let Some(&colour) = paired.get(&e.id) {
                     if let Some(st) = &mut sh.stroke { st.color = colour; } else { sh.fill = Some(Paint::Solid(colour)); }
                     continue;
@@ -670,6 +732,11 @@ fn swap_paints(s: &mut Session, _: &Value) -> Result<Value> {
                     None => removed.push((e.id, None, stroke)),
                     _ => return Err(EngineError::State("A selected gradient or bitmap cannot become a stroke.".into())),
                 }
+            }
+            if let Some(mut outline) = outline {
+                outline.members.remove(&outline.keep);
+                frame.elements.retain(|e| !outline.members.contains(&e.id));
+                for id in outline.members { s.selection.remove(s.layer, id); }
             }
             Ok(Value::Null)
         })?;
@@ -1845,6 +1912,41 @@ mod swap_paints_tests {
             assert_eq!(s.doc, after);
             assert_eq!(s.style, style);
             assert_eq!(s.history().undo_len(), steps + 1);
+        }
+    }
+
+    #[test]
+    fn swap_paints_raw_rectangle_with_one_active_paint() {
+        for stroke_only in [true, false] {
+            let mut s = Session::default();
+            let blue = anicraft_doc::Rgba::hex(0x0000ff);
+            s.style.fill = blue;
+            s.style.stroke = blue;
+            s.style.use_fill = !stroke_only;
+            s.style.use_stroke = stroke_only;
+            s.execute("draw.rect", &json!({"x":20,"y":20,"w":80,"h":50,"object":false})).unwrap();
+            s.execute("edit.deselect", &json!({})).unwrap();
+            s.execute("element.select_connected", &json!({"x":55,"y":if stroke_only {20} else {45}})).unwrap();
+            assert!(!s.selection.is_empty());
+            let before = s.doc.clone();
+            let steps = s.history().undo_len();
+            assert_eq!(s.swap_paints_disabled_reason(), None);
+            s.execute("element.swap_paints", &json!({})).unwrap();
+            let after = s.doc.clone();
+            assert_eq!(s.history().undo_len(), steps + 1);
+            let selected = s.selected_elements();
+            assert_eq!(selected.len(), 1);
+            let e = &selected[0].1;
+            let ElementKind::Shape(sh) = &e.kind else { panic!("expected raw shape") };
+            assert!(sh.merge);
+            assert!(sh.path.contains(Vec2::new(55.0, 45.0), &e.transform, sh.fill_rule));
+            assert!(!sh.path.contains(Vec2::new(105.0, 45.0), &e.transform, sh.fill_rule));
+            assert_eq!(sh.fill, stroke_only.then_some(Paint::Solid(blue)));
+            assert_eq!(sh.stroke.as_ref().map(|st| st.color), (!stroke_only).then_some(blue));
+            s.undo().unwrap();
+            assert_eq!(s.doc, before);
+            s.redo().unwrap();
+            assert_eq!(s.doc, after);
         }
     }
 

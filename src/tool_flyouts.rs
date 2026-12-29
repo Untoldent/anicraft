@@ -1195,6 +1195,31 @@ mod tests {
     }
 
     #[test]
+    fn tools_swatches_swap_pointer_stays_out_of_both_pickers() {
+        let mut h = Harness::new(vec2(200.0, 500.0));
+        h.flow = Some(crate::panels::ToolFlow::Column);
+        for enabled in [true, false] {
+            if !enabled {
+                h.app.s.execute("draw.line", &serde_json::json!({"x0":5,"y0":5,"x1":35,"y1":5,"object":false})).unwrap();
+            }
+            assert_eq!(h.app.s.swap_paints_disabled_reason().is_none(), enabled);
+            h.frame(0.01, vec![]);
+            let swap = h.ctx.data(|d| d.get_temp::<Id>(Id::unique("test_swap_id"))).unwrap();
+            let rect = h.ctx.read_response(swap).unwrap().rect;
+            for pos in [rect.center(), rect.left_bottom() + vec2(0.5, -0.5)] {
+                let before = h.app.s.style.clone();
+                h.pointer(pos, true);
+                h.pointer(pos, false);
+                for key in ["test_fill_id", "test_stroke_id"] {
+                    let well = h.ctx.data(|d| d.get_temp::<Id>(Id::unique(key))).unwrap();
+                    assert!(!egui::Popup::is_id_open(&h.ctx, well.with("colour_popup")));
+                }
+                assert_eq!(h.app.s.style.fill, if enabled { before.stroke } else { before.fill });
+            }
+        }
+    }
+
+    #[test]
     fn tools_swatches_distinguish_none_from_black_white_and_transparent() {
         use anicraft_engine::doc::Rgba;
         use egui::{Color32, Shape};

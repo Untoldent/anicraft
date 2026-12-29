@@ -687,6 +687,11 @@ fn with_alpha(c: [u8; 3], a: f32) -> Rgba {
 fn swap_button(app: &mut App, ui: &mut egui::Ui, rect: Option<Rect>) {
     let reason = app.s.swap_paints_disabled_reason();
     let response = if let Some(rect) = rect {
+        // Disabled widgets do not own pointer clicks in egui. Reserve the exact
+        // button face so hit tolerance cannot redirect its click to a nearby well.
+        if reason.is_some() {
+            ui.interact(rect, ui.scope_id().with("disabled_swap_pointer"), Sense::click() - Sense::focusable_noninteractive());
+        }
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         if reason.is_some() {
             child.disable();
