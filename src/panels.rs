@@ -701,7 +701,10 @@ fn swap_button(app: &mut App, ui: &mut egui::Ui, rect: Option<Rect>) {
             let resp = ui.interact(rect, ui.scope_id().with("tool_swap"), Sense::click());
             #[cfg(test)]
             ui.ctx().data_mut(|d| d.insert_temp(Id::unique("test_swap_id"), resp.id));
-            let ink = ui.style().interact(&resp).fg_stroke;
+            let mut ink = ui.style().interact(&resp).fg_stroke;
+            if !resp.enabled() {
+                ink.color = ui.visuals().disable(ink.color);
+            }
             let p = |x, y| rect.min + vec2(x, y);
             let elbow = egui::epaint::CubicBezierShape::from_points_stroke(
                 [p(2.0, 2.5), p(8.0, 2.5), p(9.5, 4.0), p(9.5, 10.0)],

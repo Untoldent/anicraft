@@ -662,10 +662,42 @@ fn outline_fill<'a>(
     }
     if points.len() != neighbours.len() { return Err(OPEN); }
     let polygon = anicraft_geom::edit::polyline_path(&points, true);
-    // Reject ambiguous/self-crossing loops; no planar merge or trial edit at hover time.
-    anicraft_geom::clip::convex_polygon(&polygon).ok_or(OPEN)?;
+    if !single_swap_region(&polygon) { return Err(OPEN); }
     let path = polygon.transformed(&owner.transform.inverse().ok_or(OPEN)?);
     Ok(Some(OutlineFill { keep: owner.id, members, path }))
+}
+
+/// Convex outlines are cheap to recognise. For a concavity ask the planar
+/// engine used by the bucket whether all the original edges bound one face.
+fn single_swap_region(polygon: &Path) -> bool {
+    use anicraft_geom::planar::{self, Item};
+    if anicraft_geom::clip::convex_polygon(polygon).is_some() {
+        return true;
+    }
+    if polygon.cmds.len() > planar::MAX_SEGMENTS {
+        return false;
+    }
+    // The Tools and Colour buttons query eligibility every frame. Cache only
+    // this pure boundary query; selection, style and editability are rechecked.
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<(Path, bool)>> = const { std::cell::RefCell::new(None) };
+    }
+    LAST.with_borrow_mut(|last| {
+        if let Some((path, valid)) = last.as_ref() && path == polygon {
+            return *valid;
+        }
+        let valid = planar::merge(&[Item { path: polygon, fill: Some(0), stroke: None, fill_rule: Default::default() }])
+            .is_some_and(|result| {
+                let [face] = result.fills.as_slice() else { return false };
+                let edges = |path| straight_edges(path, &Affine::IDENTITY).map(|mut edges| {
+                    edges.sort_unstable();
+                    edges
+                });
+                edges(&face.path) == edges(polygon)
+            });
+        *last = Some((polygon.clone(), valid));
+        valid
+    })
 }
 
 fn closed_for_swap(path: &Path) -> bool {
@@ -2038,6 +2070,38 @@ mod swap_paints_tests {
             s.redo().unwrap();
             assert_eq!(s.doc, after);
         }
+    }
+
+    #[test]
+    fn swap_paints_concave_outline_drawn_with_separate_lines() {
+        let mut s = Session::default();
+        s.style.use_fill = false;
+        let corners = [(20,20), (90,20), (90,45), (50,45), (50,85), (20,85), (20,20)];
+        for segment in corners.windows(2) {
+            let ((x0,y0),(x1,y1)) = (segment[0],segment[1]);
+            s.execute("draw.line", &json!({ "x0":x0,"y0":y0,"x1":x1,"y1":y1,"object":false })).unwrap();
+        }
+        s.execute("edit.deselect", &json!({})).unwrap();
+        s.execute("element.select_connected", &json!({"x":55,"y":20})).unwrap();
+        assert!(s.selection.len() > 1);
+        let before = s.doc.clone();
+        let ink = s.style.stroke;
+        assert_eq!(s.swap_paints_disabled_reason(), None);
+        s.execute("element.swap_paints", &json!({})).unwrap();
+        let selected = s.selected_elements();
+        assert_eq!(selected.len(), 1);
+        let e = &selected[0].1;
+        let ElementKind::Shape(sh) = &e.kind else { panic!("expected raw fill") };
+        assert_eq!(sh.fill, Some(Paint::Solid(ink)));
+        assert!(sh.stroke.is_none());
+        for (x,y,inside) in [(75.0,30.0,true),(35.0,65.0,true),(75.0,65.0,false)] {
+            assert_eq!(sh.path.contains(Vec2::new(x,y), &e.transform, sh.fill_rule), inside);
+        }
+        let after = s.doc.clone();
+        s.undo().unwrap();
+        assert_eq!(s.doc, before);
+        s.redo().unwrap();
+        assert_eq!(s.doc, after);
     }
 
     #[test]
