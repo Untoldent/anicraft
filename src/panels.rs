@@ -713,7 +713,7 @@ fn swap_button(app: &mut App, ui: &mut egui::Ui, rect: Option<Rect>) {
             if !resp.enabled() {
                 ink.color = ui.visuals().disable(ink.color);
             }
-            let p = |x, y| rect.center() + vec2(x - 6.0, y - 6.0);
+            let p = |x: f32, y: f32| rect.center() + vec2(x - 6.0, y - 6.0);
             let elbow = egui::epaint::CubicBezierShape::from_points_stroke(
                 [p(2.0, 2.5), p(8.0, 2.5), p(9.5, 4.0), p(9.5, 10.0)],
                 false, Color32::TRANSPARENT, ink,
