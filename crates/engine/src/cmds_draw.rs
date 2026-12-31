@@ -518,7 +518,7 @@ impl Session {
                 Ok(plan) => plan,
                 Err(reason) => return Some(reason),
             };
-            let outline = match outline_fill(selected.clone(), &paired, self.style.use_stroke) {
+            let outline = match outline_fill(selected.clone(), &paired, self.style.use_stroke, self.style.use_fill) {
                 Ok(outline) => outline,
                 Err(reason) => return Some(reason),
             };
@@ -626,6 +626,7 @@ fn outline_fill<'a>(
     selected: impl Iterator<Item = &'a Element>,
     paired: &HashSet<ElementId>,
     needs_fill: bool,
+    keeps_strokes: bool,
 ) -> std::result::Result<Option<OutlineFill>, &'static str> {
     if !needs_fill { return Ok(None); }
     const OPEN: &str = "Select one complete closed stroke boundary to turn it into a fill.";
@@ -634,9 +635,12 @@ fn outline_fill<'a>(
     let mut first = None;
     for e in selected {
         let Some(sh) = crate::merge::mergeable(e) else { continue };
-        let (None, Some(_)) = (&sh.fill, &sh.stroke) else { continue };
+        let (None, Some(stroke)) = (&sh.fill, &sh.stroke) else { continue };
         if paired.contains(&e.id) || closed_for_swap(&sh.path) { continue; }
-        let owner = *first.get_or_insert(e);
+        let (owner, first_stroke) = *first.get_or_insert((e, stroke));
+        if !keeps_strokes && (stroke.width != first_stroke.width || stroke.profile != first_stroke.profile || stroke.style != first_stroke.style) {
+            return Err("Use matching stroke widths, profiles and line styles on the boundary before swapping to fill only.");
+        }
         if e.color != owner.color || sh.warp.is_some() { return Err(OPEN); }
         let edges = straight_edges(&sh.path, &e.transform).ok_or(OPEN)?;
         if edges.is_empty() { return Err(OPEN); }
@@ -646,7 +650,7 @@ fn outline_fill<'a>(
         }
         members.insert(e.id);
     }
-    let Some(owner) = first else { return Ok(None) };
+    let Some((owner, _)) = first else { return Ok(None) };
     if neighbours.len() < 3 || neighbours.values().any(|v| v.len() != 2) { return Err(OPEN); }
     let start = *neighbours.keys().min().ok_or(OPEN)?;
     let mut current = start;
@@ -741,7 +745,7 @@ fn swap_paints(s: &mut Session, _: &Value) -> Result<Value> {
                 return Err(EngineError::State("Some selected artwork is unavailable at this frame.".into()));
             }
             let paired = raw_outline_pairs(elements.iter().map(|e| &**e)).map_err(|reason| EngineError::State(reason.into()))?;
-            let outline = outline_fill(elements.iter().map(|e| &**e), &paired, fill.is_some()).map_err(|reason| EngineError::State(reason.into()))?;
+            let outline = outline_fill(elements.iter().map(|e| &**e), &paired, fill.is_some(), stroke.is_some()).map_err(|reason| EngineError::State(reason.into()))?;
             let mut discard = HashSet::new();
             let mut new_region = None;
             for e in elements {
@@ -2041,7 +2045,32 @@ mod swap_paints_tests {
     fn swap_paints_can_add_a_fill_without_replacing_raw_stroke_geometry() {
         use anicraft_doc::Rgba;
         let mut s = Session::default();
-        s.execute("draw.rect", &json!({"x":20,"y":20,"w":80,"h":50,"object":false,"fill":null,"stroke":"#123456","stroke_width":4})).unwrap();
+        let corners = [(20,20), (100,20), (100,70), (20,70), (20,20)];
+        for edge in corners.windows(2) {
+            let ((x0,y0),(x1,y1)) = (edge[0], edge[1]);
+            s.execute("draw.line", &json!({"x0":x0,"y0":y0,"x1":x1,"y1":y1,"object":false,"stroke":"#123456","stroke_width":4})).unwrap();
+        }
+        s.execute("element.select_connected", &json!({"x":60,"y":20})).unwrap();
+        let ids: Vec<_> = s.selected_elements().iter().map(|(_, e)| e.id).collect();
+        assert!(ids.len() > 1);
+        for settings in [json!({"cap":"square"}), json!({"cap":"round","profile":"taper_start"}), json!({"profile":"uniform","width":8})] {
+            s.select_only([ids[0]]);
+            s.execute("element.set_stroke", &settings).unwrap();
+            s.select_only(ids.clone());
+            s.style.use_fill = false;
+            let doc = s.doc.clone();
+            let style = s.style.clone();
+            let selection = s.selection.clone();
+            let steps = s.history().undo_len();
+            let reason = s.swap_paints_disabled_reason().expect("fill-only would lose distinct stroke settings");
+            assert!(reason.contains("matching stroke"));
+            assert!(s.execute("element.swap_paints", &json!({})).unwrap_err().to_string().contains(reason));
+            assert_eq!(s.doc, doc);
+            assert_eq!(s.style, style);
+            assert_eq!(s.selection, selection);
+            assert_eq!(s.history().undo_len(), steps);
+        }
+        s.style.use_fill = true;
         let before = s.selected_elements();
         s.style.stroke = Rgba::hex(0x00ff00);
         s.style.fill = Rgba::hex(0xff0000);

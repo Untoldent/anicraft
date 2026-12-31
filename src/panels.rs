@@ -85,6 +85,8 @@ pub(crate) fn tools_aligned(app: &mut App, ui: &mut egui::Ui, flow: ToolFlow, al
     let area = ui.max_rect();
     let hidden = egui::scroll_area::ScrollBarVisibility::AlwaysHidden;
     let gap = ui.spacing().item_spacing;
+    // Keep a separate strip for Swap even when the tools themselves scroll.
+    let swap_strip = TARGET + SWAP_GAP;
     // The magnet and colour wells sit outside the scrolling region.
     let items = |app: &mut App, ui: &mut egui::Ui| {
         let grouped: Vec<_> = crate::tool_flyouts::SLOTS.iter()
@@ -101,33 +103,35 @@ pub(crate) fn tools_aligned(app: &mut App, ui: &mut egui::Ui, flow: ToolFlow, al
     };
     match flow {
         ToolFlow::Column => {
-            let height = (ui.available_height() - 2.0 * (TOOL_BUTTON + gap.y) - 4.0).max(0.0);
+            let height = (ui.available_height() - 2.0 * (TOOL_BUTTON + gap.y) - swap_strip - 4.0).max(0.0);
             egui::ScrollArea::vertical().id_salt("tools").max_height(height).scroll_bar_visibility(hidden).show(ui, |ui| {
                 egui::Frame::NONE.inner_margin(egui::Margin::symmetric(6, 0)).show(ui, |ui| ui.vertical_centered(|ui| items(app, ui)));
             });
-            egui::Frame::NONE.inner_margin(egui::Margin::symmetric(6, 0)).show(ui, |ui| ui.vertical_centered(|ui| tool_footer(app, ui)));
+            egui::Frame::NONE.inner_margin(egui::Margin::symmetric(6, 0)).show(ui, |ui| ui.vertical_centered(|ui| tool_footer(app, ui, flow)));
         }
         ToolFlow::Row => {
-            let width = (ui.available_width() - 2.0 * (TOOL_BUTTON + gap.x) - 4.0).max(0.0);
+            let width = (ui.available_width() - 2.0 * (TOOL_BUTTON + gap.x) - swap_strip - 4.0).max(0.0);
             egui::ScrollArea::horizontal().id_salt("tools_row").max_width(width).scroll_bar_visibility(hidden).show(ui, |ui| {
                 egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 6)).show(ui, |ui| ui.horizontal(|ui| items(app, ui)));
             });
-            egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 6)).show(ui, |ui| ui.horizontal(|ui| tool_footer(app, ui)));
+            egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 6)).show(ui, |ui| ui.horizontal(|ui| tool_footer(app, ui, flow)));
         }
         ToolFlow::Grid => {
-            let height = (ui.available_height() - TOOL_BUTTON - gap.y - 4.0).max(0.0);
+            let height = (ui.available_height() - TOOL_BUTTON - gap.y - swap_strip - 4.0).max(0.0);
             egui::ScrollArea::vertical().id_salt("tools_grid").max_height(height).auto_shrink([false, true]).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
                     items(app, ui);
                 });
             });
-            ui.horizontal(|ui| tool_footer(app, ui));
+            ui.horizontal(|ui| tool_footer(app, ui, flow));
         }
     }
 }
 
-fn tool_footer(app: &mut App, ui: &mut egui::Ui) {
+const SWAP_GAP: f32 = 2.0;
+
+fn tool_footer(app: &mut App, ui: &mut egui::Ui, flow: ToolFlow) {
     // Snap to Objects (Animate's magnet, ADR 0042): on, dragged points and selections snap
     // to points, lines and fill edges.
     let (rect, resp) = ui.allocate_exact_size(vec2(TOOL_BUTTON, TOOL_BUTTON), Sense::click());
@@ -150,15 +154,20 @@ Dragged points and selections snap to points, lines and fill edges within 10 pix
     if resp.clicked() {
         app.run("draw.snap_to_objects", json!({}));
     }
-    tool_swatches(app, ui);
+    tool_swatches(app, ui, flow);
 }
 
 /// The stroke and fill swatches under the tools, as in Animate: the stroke's frame at the top
 /// left, the fill behind it. A click on either opens the colour picker (#246); the colour is
 /// the tools' (what they draw next) and, with shapes selected, theirs too.
-fn tool_swatches(app: &mut App, ui: &mut egui::Ui) {
-    let (r, _) = ui.allocate_exact_size(vec2(TOOL_BUTTON, TOOL_BUTTON), Sense::hover());
-    let fill_rect = Rect::from_min_size(r.left_top() + vec2(2.0, 2.0), vec2(24.0, 24.0));
+fn tool_swatches(app: &mut App, ui: &mut egui::Ui, flow: ToolFlow) {
+    let strip = TARGET + SWAP_GAP;
+    let row = flow == ToolFlow::Row;
+    let extra = if row { vec2(strip, 0.0) } else { vec2(0.0, strip) };
+    let (r, _) = ui.allocate_exact_size(vec2(TOOL_BUTTON, TOOL_BUTTON) + extra, Sense::hover());
+    let wells = if row { r.min } else { r.min + extra };
+    let swap_rect = Rect::from_min_size(r.right_top() - vec2(TARGET, 0.0), vec2(TARGET, TARGET));
+    let fill_rect = Rect::from_min_size(wells, vec2(24.0, 24.0));
     let stroke_rect = fill_rect.translate(vec2(12.0, 12.0));
     let fill_front = app.colour_target == crate::swatches_panel::ColourTarget::Fill;
     let order = [!fill_front, fill_front];
@@ -199,7 +208,6 @@ fn tool_swatches(app: &mut App, ui: &mut egui::Ui) {
             ui.painter().rect(rect.shrink(inset), (T.rc() - inset).max(0.0), T.panel, border, StrokeKind::Inside);
         }
     }
-    let swap_rect = Rect::from_min_max(pos2(fill_rect.right(), fill_rect.top()), pos2(stroke_rect.right(), stroke_rect.top()));
     swap_button(app, ui, Some(swap_rect));
     for (fill, resp) in responses {
         let name = if fill { tr!("Fill colour") } else { tr!("Stroke colour") };
@@ -705,7 +713,7 @@ fn swap_button(app: &mut App, ui: &mut egui::Ui, rect: Option<Rect>) {
             if !resp.enabled() {
                 ink.color = ui.visuals().disable(ink.color);
             }
-            let p = |x, y| rect.min + vec2(x, y);
+            let p = |x, y| rect.center() + vec2(x - 6.0, y - 6.0);
             let elbow = egui::epaint::CubicBezierShape::from_points_stroke(
                 [p(2.0, 2.5), p(8.0, 2.5), p(9.5, 4.0), p(9.5, 10.0)],
                 false, Color32::TRANSPARENT, ink,

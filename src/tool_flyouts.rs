@@ -1260,6 +1260,10 @@ mod tests {
             h.frame(0.01, vec![]);
             let (fill, stroke) = h.ctx.data(|d| d.get_temp::<(Rect, Rect)>(Id::unique("test_toolbar_swatches"))).unwrap();
             assert!(h.rect.contains_rect(fill) && h.rect.contains_rect(stroke), "{flow:?}: {fill:?} {stroke:?}");
+            let swap = h.ctx.data(|d| d.get_temp::<Id>(Id::unique("test_swap_id"))).unwrap();
+            let target = h.ctx.read_response(swap).unwrap().interact_rect;
+            assert!(target.width() >= crate::theme::TARGET && target.height() >= crate::theme::TARGET);
+            assert!(h.rect.contains_rect(target) && !target.intersects(fill.union(stroke)), "{flow:?}: {target:?}");
             let (_, face) = h.face("selection");
             h.pointer(face.right_bottom() - vec2(5.0, 5.0), true);
             h.pointer(face.right_bottom() - vec2(5.0, 5.0), false);
