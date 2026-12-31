@@ -122,7 +122,8 @@ the fixed 48-point Tools bar. The general 28-point target convention still
 applies elsewhere. The top row reserves its left half for Default and its right
 half for Swap. Each compact glyph uses its entire half-row for interaction.
 The overlapping Fill and Stroke wells sit immediately below. The planned paint
-shortcuts belong below the wells. Keep independent targets clear of the wells
+shortcuts belong below the wells. In horizontal docks the controls form a column
+to the left of the wells, with Default above Swap and space for shortcuts to the right. Keep independent targets clear of the wells
 and retain keyboard activation, accessible names, tooltips and focus rings.
 
 ## Not in this slice

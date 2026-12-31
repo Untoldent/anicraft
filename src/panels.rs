@@ -83,6 +83,11 @@ pub fn tools(app: &mut App, ui: &mut egui::Ui, flow: ToolFlow) {
 
 pub(crate) fn tools_aligned(app: &mut App, ui: &mut egui::Ui, flow: ToolFlow, align: egui::RectAlign) {
     let area = ui.max_rect();
+    #[cfg(test)]
+    {
+        let viewport = area.intersect(ui.clip_rect());
+        ui.ctx().data_mut(|d| d.insert_temp(Id::unique("test_tools_viewport"), viewport));
+    }
     let hidden = egui::scroll_area::ScrollBarVisibility::AlwaysHidden;
     let gap = ui.spacing().item_spacing;
     // Keep a separate strip for Swap even when the tools themselves scroll.
@@ -110,7 +115,7 @@ pub(crate) fn tools_aligned(app: &mut App, ui: &mut egui::Ui, flow: ToolFlow, al
             ui.vertical_centered(|ui| tool_footer(app, ui, flow));
         }
         ToolFlow::Row => {
-            let width = (ui.available_width() - 2.0 * (TOOL_BUTTON + gap.x) - (2.0 * TARGET - TOOL_BUTTON) - 4.0).max(0.0);
+            let width = (ui.available_width() - 2.0 * (TOOL_BUTTON + gap.x) - (TARGET + COLOUR_ROW_GAP) - 4.0).max(0.0);
             egui::ScrollArea::horizontal().id_salt("tools_row").max_width(width).scroll_bar_visibility(hidden).show(ui, |ui| {
                 egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 6)).show(ui, |ui| ui.horizontal(|ui| items(app, ui)));
             });
@@ -161,16 +166,17 @@ Dragged points and selections snap to points, lines and fill edges within 10 pix
 /// left, the fill behind it. A click on either opens the colour picker (#246); the colour is
 /// the tools' (what they draw next) and, with shapes selected, theirs too.
 fn tool_swatches(app: &mut App, ui: &mut egui::Ui, flow: ToolFlow) {
-    // ADR 0078: share the top row equally with the future Default control.
     let bar = crate::dock_ui::BAR;
-    let (width, row_height) = if flow == ToolFlow::Row {
-        (2.0 * TARGET, bar - TOOL_BUTTON - COLOUR_ROW_GAP)
+    let (swap_rect, wells) = if flow == ToolFlow::Row {
+        let size = vec2(TARGET + COLOUR_ROW_GAP + TOOL_BUTTON, TOOL_BUTTON);
+        let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+        let swap = Rect::from_min_size(pos2(r.left(), r.center().y), vec2(TARGET, TOOL_BUTTON * 0.5));
+        (swap, pos2(swap.right() + COLOUR_ROW_GAP, r.top()))
     } else {
-        (bar, TARGET)
+        let (r, _) = ui.allocate_exact_size(vec2(bar, TARGET + COLOUR_ROW_GAP + TOOL_BUTTON), Sense::hover());
+        let swap = Rect::from_min_size(pos2(r.center().x, r.top()), vec2(bar * 0.5, TARGET));
+        (swap, pos2(r.center().x - TOOL_BUTTON * 0.5, swap.bottom() + COLOUR_ROW_GAP))
     };
-    let (r, _) = ui.allocate_exact_size(vec2(width, row_height + COLOUR_ROW_GAP + TOOL_BUTTON), Sense::hover());
-    let swap_rect = Rect::from_min_size(pos2(r.center().x, r.top()), vec2(width * 0.5, row_height));
-    let wells = pos2(r.center().x - TOOL_BUTTON * 0.5, swap_rect.bottom() + COLOUR_ROW_GAP);
     let fill_rect = Rect::from_min_size(wells, vec2(24.0, 24.0));
     let stroke_rect = fill_rect.translate(vec2(12.0, 12.0));
     let fill_front = app.colour_target == crate::swatches_panel::ColourTarget::Fill;

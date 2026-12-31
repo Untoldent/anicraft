@@ -1253,6 +1253,23 @@ mod tests {
     #[test]
     fn the_swatch_footer_and_tool_menu_fit_short_and_narrow_hosts() {
         use crate::panels::ToolFlow;
+        use crate::dock::Side;
+        for side in [Some(Side::Top), Some(Side::Bottom), Some(Side::Left), Some(Side::Right), None] {
+            let mut h = Harness::new(vec2(1200.0, 800.0));
+            if side.is_some() {
+                h.app.dock.tools_bar = side;
+            } else {
+                h.flow = Some(ToolFlow::Grid);
+            }
+            for _ in 0..2 { h.frame(0.01, vec![]); }
+            let viewport = h.ctx.data(|d| d.get_temp::<Rect>(Id::unique("test_tools_viewport"))).unwrap();
+            for key in ["test_fill_id", "test_stroke_id", "test_swap_id"] {
+                let id = h.ctx.data(|d| d.get_temp::<Id>(Id::unique(key))).unwrap();
+                let response = h.ctx.read_response(id).unwrap();
+                assert!(viewport.contains_rect(response.rect), "{side:?}: {key} {:?} outside {viewport:?}", response.rect);
+                assert_eq!(response.interact_rect, response.rect);
+            }
+        }
         for (flow, size) in [(ToolFlow::Column, vec2(200.0, 240.0)), (ToolFlow::Row, vec2(290.0, 170.0)), (ToolFlow::Grid, vec2(120.0, 230.0))] {
             let mut h = Harness::new(size);
             h.flow = Some(flow);
@@ -1264,13 +1281,15 @@ mod tests {
             let target = h.ctx.read_response(swap).unwrap().interact_rect;
             let wells = fill.union(stroke);
             let row = flow == ToolFlow::Row;
-            let width = if row { 2.0 * crate::theme::TARGET } else { crate::dock_ui::BAR };
-            assert_eq!(target.left(), wells.center().x);
-            assert_eq!(target.width(), width * 0.5);
-            assert_eq!(target.bottom() + 1.0, wells.top());
             if row {
-                assert_eq!(wells.bottom() - target.top(), crate::dock_ui::BAR);
+                assert_eq!(target.right() + 1.0, wells.left());
+                assert_eq!(target.top(), wells.center().y);
+                assert_eq!(target.bottom(), wells.bottom());
+                assert_eq!(target.width(), crate::theme::TARGET);
             } else {
+                assert_eq!(target.left(), wells.center().x);
+                assert_eq!(target.width(), crate::dock_ui::BAR * 0.5);
+                assert_eq!(target.bottom() + 1.0, wells.top());
                 assert_eq!(target.height(), crate::theme::TARGET);
             }
             assert!(h.rect.contains_rect(target) && !target.intersects(fill.union(stroke)), "{flow:?}: {target:?}");
