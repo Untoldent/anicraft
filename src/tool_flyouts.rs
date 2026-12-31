@@ -1262,7 +1262,17 @@ mod tests {
             assert!(h.rect.contains_rect(fill) && h.rect.contains_rect(stroke), "{flow:?}: {fill:?} {stroke:?}");
             let swap = h.ctx.data(|d| d.get_temp::<Id>(Id::unique("test_swap_id"))).unwrap();
             let target = h.ctx.read_response(swap).unwrap().interact_rect;
-            assert!(target.width() >= crate::theme::TARGET && target.height() >= crate::theme::TARGET);
+            let wells = fill.union(stroke);
+            let row = flow == ToolFlow::Row;
+            let width = if row { 2.0 * crate::theme::TARGET } else { crate::dock_ui::BAR };
+            assert_eq!(target.left(), wells.center().x);
+            assert_eq!(target.width(), width * 0.5);
+            assert_eq!(target.bottom() + 1.0, wells.top());
+            if row {
+                assert_eq!(wells.bottom() - target.top(), crate::dock_ui::BAR);
+            } else {
+                assert_eq!(target.height(), crate::theme::TARGET);
+            }
             assert!(h.rect.contains_rect(target) && !target.intersects(fill.union(stroke)), "{flow:?}: {target:?}");
             let (_, face) = h.face("selection");
             h.pointer(face.right_bottom() - vec2(5.0, 5.0), true);

@@ -58,7 +58,7 @@ const EDGE: f32 = 0.22;
 /// A dock collapsed to icons: its strip's width (or height, above and below the stage).
 pub const STRIP: f32 = theme::TOOL_BUTTON + 8.0;
 /// The tools' bar: its width (or height) and its grip's.
-const BAR: f32 = theme::TOOL_BUTTON + 12.0;
+pub(crate) const BAR: f32 = theme::TOOL_BUTTON + 12.0;
 const GRIP: f32 = 10.0;
 /// The narrowest a side dock goes: every panel is checked to draw inside it (ADR 0087).
 pub const MIN_SIDE: f32 = 200.0;
