@@ -1254,8 +1254,10 @@ mod tests {
     fn the_swatch_footer_and_tool_menu_fit_short_and_narrow_hosts() {
         use crate::panels::ToolFlow;
         use crate::dock::Side;
-        for side in [Some(Side::Top), Some(Side::Bottom), Some(Side::Left), Some(Side::Right), None] {
-            let mut h = Harness::new(vec2(1200.0, 800.0));
+        let docks = [Side::Top, Side::Bottom, Side::Left, Side::Right].map(|side| (Some(side), 1200.0));
+        let grids = [96.0, 157.0, 243.0, 1200.0].map(|width| (None, width));
+        for (side, width) in docks.into_iter().chain(grids) {
+            let mut h = Harness::new(vec2(width, 800.0));
             if side.is_some() {
                 h.app.dock.tools_bar = side;
             } else {
@@ -1270,6 +1272,22 @@ mod tests {
                 assert_eq!(response.interact_rect, response.rect);
             }
             let (fill, stroke) = h.ctx.data(|d| d.get_temp::<(Rect, Rect)>(Id::unique("test_toolbar_swatches"))).unwrap();
+            let swap_id = h.ctx.data(|d| d.get_temp::<Id>(Id::unique("test_swap_id"))).unwrap();
+            let swap = h.ctx.read_response(swap_id).unwrap().rect;
+            let wells = fill.union(stroke);
+            if matches!(side, Some(Side::Top | Side::Bottom)) {
+                assert!(swap.right() < wells.left());
+                for group in [swap, wells] {
+                    assert!((group.center().y - viewport.center().y).abs() <= 1.0, "{side:?}: {group:?} in {viewport:?}");
+                }
+            } else {
+                assert!(swap.bottom() < wells.top());
+                for group in [swap, wells] {
+                    assert!((group.center().x - viewport.center().x).abs() <= 1.0, "{side:?}: {group:?} in {viewport:?}");
+                }
+            }
+            assert!(h.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::CubicBezier(curve) if
+                curve.points.iter().all(|p| swap.contains(*p) && s.clip_rect.contains(*p)))));
             for well in [fill, stroke] {
                 assert!(h.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if
                     r.rect == well && viewport.contains_rect(well) && s.clip_rect.contains_rect(well))));
@@ -1299,16 +1317,13 @@ mod tests {
             let wells = fill.union(stroke);
             let row = flow == ToolFlow::Row;
             if row {
-                assert_eq!(target.right() + 1.0, wells.left());
-                assert_eq!(target.top(), wells.center().y);
-                assert_eq!(target.bottom(), wells.bottom());
-                assert_eq!(target.width(), crate::theme::TARGET);
+                assert!(target.right() < wells.left());
+                assert!((target.center().y - wells.center().y).abs() <= 1.0);
             } else {
-                assert_eq!(target.left(), wells.center().x);
-                assert_eq!(target.width(), crate::dock_ui::BAR * 0.5);
-                assert_eq!(target.bottom() + 1.0, wells.top());
-                assert_eq!(target.height(), crate::theme::TARGET);
+                assert!(target.bottom() < wells.top());
+                assert!((target.center().x - wells.center().x).abs() <= 1.0);
             }
+            assert!(target.width().min(target.height()) >= crate::theme::TARGET);
             assert!(h.rect.contains_rect(target) && !target.intersects(fill.union(stroke)), "{flow:?}: {target:?}");
             let (_, face) = h.face("selection");
             h.pointer(face.right_bottom() - vec2(5.0, 5.0), true);

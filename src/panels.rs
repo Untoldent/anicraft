@@ -91,7 +91,7 @@ pub(crate) fn tools_aligned(app: &mut App, ui: &mut egui::Ui, flow: ToolFlow, al
     let hidden = egui::scroll_area::ScrollBarVisibility::AlwaysHidden;
     let gap = ui.spacing().item_spacing;
     // Keep a separate strip for Swap even when the tools themselves scroll.
-    let swap_strip = TARGET + COLOUR_ROW_GAP;
+    let swap_strip = TARGET + COLOUR_GROUP_GAP;
     // The magnet and colour wells sit outside the scrolling region.
     let items = |app: &mut App, ui: &mut egui::Ui| {
         let grouped: Vec<_> = crate::tool_flyouts::SLOTS.iter()
@@ -112,31 +112,33 @@ pub(crate) fn tools_aligned(app: &mut App, ui: &mut egui::Ui, flow: ToolFlow, al
             egui::ScrollArea::vertical().id_salt("tools").max_height(height).scroll_bar_visibility(hidden).show(ui, |ui| {
                 egui::Frame::NONE.inner_margin(egui::Margin::symmetric(6, 0)).show(ui, |ui| ui.vertical_centered(|ui| items(app, ui)));
             });
-            ui.vertical_centered(|ui| tool_footer(app, ui, flow, area));
+            ui.vertical_centered(|ui| tool_footer(app, ui, flow));
         }
         ToolFlow::Row => {
-            let width = (ui.available_width() - 2.0 * (TOOL_BUTTON + gap.x) - (TARGET + COLOUR_ROW_GAP) - 4.0).max(0.0);
+            let width = (ui.available_width() - 2.0 * (TOOL_BUTTON + gap.x) - swap_strip - 4.0).max(0.0);
             egui::ScrollArea::horizontal().id_salt("tools_row").max_width(width).scroll_bar_visibility(hidden).show(ui, |ui| {
-                egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 6)).show(ui, |ui| ui.horizontal(|ui| items(app, ui)));
+                ui.horizontal(|ui| items(app, ui));
             });
-            ui.horizontal(|ui| tool_footer(app, ui, flow, area));
+            // Give the parent the footer's full height before it centres the row.
+            let size = vec2(ui.available_width(), TOOL_BUTTON);
+            ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| tool_footer(app, ui, flow));
         }
         ToolFlow::Grid => {
-            let height = (ui.available_height() - TOOL_BUTTON - gap.y - swap_strip - 4.0).max(0.0);
+            let height = (ui.available_height() - 2.0 * (TOOL_BUTTON + gap.y) - swap_strip - 4.0).max(0.0);
             egui::ScrollArea::vertical().id_salt("tools_grid").max_height(height).auto_shrink([false, true]).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
                     items(app, ui);
                 });
             });
-            ui.horizontal(|ui| tool_footer(app, ui, flow, area));
+            ui.vertical_centered(|ui| tool_footer(app, ui, flow));
         }
     }
 }
 
-const COLOUR_ROW_GAP: f32 = 1.0;
+const COLOUR_GROUP_GAP: f32 = 1.0;
 
-fn tool_footer(app: &mut App, ui: &mut egui::Ui, flow: ToolFlow, area: Rect) {
+fn tool_footer(app: &mut App, ui: &mut egui::Ui, flow: ToolFlow) {
     // Snap to Objects (Animate's magnet, ADR 0042): on, dragged points and selections snap
     // to points, lines and fill edges.
     let (rect, resp) = ui.allocate_exact_size(vec2(TOOL_BUTTON, TOOL_BUTTON), Sense::click());
@@ -159,28 +161,26 @@ Dragged points and selections snap to points, lines and fill edges within 10 pix
     if resp.clicked() {
         app.run("draw.snap_to_objects", json!({}));
     }
-    tool_swatches(app, ui, flow, area);
+    // Both groups follow the footer's layout, independently of the tool grid.
+    let row = flow == ToolFlow::Row;
+    if row {
+        ui.spacing_mut().item_spacing.x = COLOUR_GROUP_GAP;
+    } else {
+        ui.spacing_mut().item_spacing.y = COLOUR_GROUP_GAP;
+    }
+    let swap_size = if row { vec2(TARGET, TOOL_BUTTON) } else { vec2(TOOL_BUTTON, TARGET) };
+    let (swap, _) = ui.allocate_exact_size(swap_size, Sense::hover());
+    swap_button(app, ui, Some(swap));
+    tool_swatches(app, ui);
 }
 
-/// The stroke and fill swatches under the tools, as in Animate: the stroke's frame at the top
-/// left, the fill behind it. A click on either opens the colour picker (#246); the colour is
-/// the tools' (what they draw next) and, with shapes selected, theirs too.
-fn tool_swatches(app: &mut App, ui: &mut egui::Ui, flow: ToolFlow, area: Rect) {
-    let bar = crate::dock_ui::BAR;
-    let (swap_rect, wells) = if flow == ToolFlow::Row {
-        let size = vec2(TARGET + COLOUR_ROW_GAP + TOOL_BUTTON, TOOL_BUTTON);
-        let (r, _) = ui.allocate_exact_size(size, Sense::hover());
-        let swap = Rect::from_min_size(pos2(r.left(), r.center().y), vec2(TARGET, TOOL_BUTTON * 0.5));
-        (swap, pos2(swap.right() + COLOUR_ROW_GAP, r.top()))
-    } else {
-        let (r, _) = ui.allocate_exact_size(vec2(bar, TARGET + COLOUR_ROW_GAP + TOOL_BUTTON), Sense::hover());
-        // The side panel's separator takes a point out of the nominal bar width.
-        let content = r.intersect(area).intersect(ui.clip_rect());
-        let swap = Rect::from_min_size(pos2(content.center().x, r.top()), vec2(content.width() * 0.5, TARGET));
-        (swap, pos2(r.center().x - TOOL_BUTTON * 0.5, swap.bottom() + COLOUR_ROW_GAP))
-    };
-    let fill_rect = Rect::from_min_size(wells, vec2(24.0, 24.0));
-    let stroke_rect = fill_rect.translate(vec2(12.0, 12.0));
+/// Fill sits northwest of Stroke. The active well owns the overlapping area.
+fn tool_swatches(app: &mut App, ui: &mut egui::Ui) {
+    let well_size = vec2(24.0, 24.0);
+    let offset = well_size * 0.5;
+    let (wells, _) = ui.allocate_exact_size(well_size + offset, Sense::hover());
+    let fill_rect = Rect::from_min_size(wells.min, well_size);
+    let stroke_rect = fill_rect.translate(offset);
     let fill_front = app.colour_target == crate::swatches_panel::ColourTarget::Fill;
     let order = [!fill_front, fill_front];
     #[cfg(test)]
@@ -220,7 +220,6 @@ fn tool_swatches(app: &mut App, ui: &mut egui::Ui, flow: ToolFlow, area: Rect) {
             ui.painter().rect(rect.shrink(inset), (T.rc() - inset).max(0.0), T.panel, border, StrokeKind::Inside);
         }
     }
-    swap_button(app, ui, Some(swap_rect));
     for (fill, resp) in responses {
         let name = if fill { tr!("Fill colour") } else { tr!("Stroke colour") };
         a11y::control(ui, &resp, Role::ColorWell, name, Some(fill == fill_front));

@@ -119,12 +119,14 @@ MCP and scripts.
 
 FredApps approved a target-size exception for the secondary colour controls in
 the fixed 48-point Tools bar. The general 28-point target convention still
-applies elsewhere. The top row reserves its left half for Default and its right
-half for Swap. Each compact glyph uses its entire half-row for interaction.
-The overlapping Fill and Stroke wells sit immediately below. The planned paint
-shortcuts belong below the wells. In horizontal docks the controls form a column
-to the left of the wells, with Default above Swap and space for shortcuts to the right. Keep independent targets clear of the wells
-and retain keyboard activation, accessible names, tooltips and focus rings.
+applies elsewhere. The footer centres Swap above the overlapping Fill and Stroke
+wells in vertical bars and resizable grids. In horizontal bars Swap sits to the
+left of the wells and both groups are vertically centred. Each group takes the
+space its current controls need. Future style operations belong beside Swap in
+a vertical panel (Default on the left), or below Swap in a horizontal bar.
+Future paint shortcuts belong below the wells or to their right, respectively.
+Keep the groups' targets clear of one another and retain keyboard activation,
+accessible names, tooltips and focus rings.
 
 ## Not in this slice
 
