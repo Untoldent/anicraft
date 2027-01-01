@@ -1269,6 +1269,23 @@ mod tests {
                 assert!(viewport.contains_rect(response.rect), "{side:?}: {key} {:?} outside {viewport:?}", response.rect);
                 assert_eq!(response.interact_rect, response.rect);
             }
+            let (fill, stroke) = h.ctx.data(|d| d.get_temp::<(Rect, Rect)>(Id::unique("test_toolbar_swatches"))).unwrap();
+            for well in [fill, stroke] {
+                assert!(h.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if
+                    r.rect == well && viewport.contains_rect(well) && s.clip_rect.contains_rect(well))));
+            }
+            let overlap = fill.intersect(stroke).center();
+            for (target, key) in [(crate::swatches_panel::ColourTarget::Fill, "test_fill_id"),
+                                  (crate::swatches_panel::ColourTarget::Stroke, "test_stroke_id")] {
+                h.app.colour_target = target;
+                h.frame(0.01, vec![Event::PointerMoved(overlap)]);
+                h.frame(0.01, vec![]);
+                h.pointer(overlap, true);
+                h.pointer(overlap, false);
+                let well = h.ctx.data(|d| d.get_temp::<Id>(Id::unique(key))).unwrap();
+                assert!(egui::Popup::is_id_open(&h.ctx, well.with("colour_popup")), "{side:?}: {key}");
+                h.key(Key::Escape, Modifiers::NONE);
+            }
         }
         for (flow, size) in [(ToolFlow::Column, vec2(200.0, 240.0)), (ToolFlow::Row, vec2(290.0, 170.0)), (ToolFlow::Grid, vec2(120.0, 230.0))] {
             let mut h = Harness::new(size);

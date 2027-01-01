@@ -5,7 +5,7 @@ use crate::{CommandSpec, EngineError, Result, Selection, Session};
 use anicraft_doc::{ColorEffect, ColorStyle, Element, ElementId, ElementKind, Layer, LayerId, LibraryEntry, LibraryItem, LoopMode, Paint, ScaleGrid, Shape, Stroke, Symbol, SymbolId, SymbolKind, Timeline};
 use anicraft_geom::{Affine, Decomposed, Path, Vec2};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -530,7 +530,7 @@ impl Session {
                 if matches!(&sh.fill, Some(p) if !matches!(p, Paint::Solid(_))) {
                     return Some("A selected gradient or bitmap cannot become a stroke.");
                 }
-                if self.style.use_stroke && sh.fill.is_none() && !paired.contains(&e.id) && !outline.as_ref().is_some_and(|o| o.members.contains(&e.id)) && !closed_for_swap(&sh.path) {
+                if self.style.use_stroke && sh.fill.is_none() && !paired.contains(&e.id) && !outline.contains_key(&e.id) && !closed_for_swap(&sh.path) {
                     return Some("An open selected stroke cannot become a fill.");
                 }
             }
@@ -614,11 +614,9 @@ fn raw_outline_pairs<'a>(selected: impl Iterator<Item = &'a Element> + Clone) ->
     Ok(plan)
 }
 
-/// Open runs may together describe one closed boundary. Only join an unbranched
-/// polygon whose complete edge set is consumed by one traversal.
+/// One unbranched polygon assembled from complete open runs.
 struct OutlineFill {
     keep: ElementId,
-    members: HashSet<ElementId>,
     path: Path,
 }
 
@@ -627,48 +625,58 @@ fn outline_fill<'a>(
     paired: &HashSet<ElementId>,
     needs_fill: bool,
     keeps_strokes: bool,
-) -> std::result::Result<Option<OutlineFill>, &'static str> {
-    if !needs_fill { return Ok(None); }
-    const OPEN: &str = "Select one complete closed stroke boundary to turn it into a fill.";
-    let mut neighbours = std::collections::HashMap::<_, Vec<_>>::new();
-    let mut members = HashSet::new();
-    let mut first = None;
+) -> std::result::Result<HashMap<ElementId, Arc<OutlineFill>>, &'static str> {
+    let mut outlines = HashMap::new();
+    if !needs_fill { return Ok(outlines); }
+    const OPEN: &str = "Select complete closed stroke boundaries to turn them into fills.";
+    let mut neighbours = HashMap::<_, Vec<_>>::new();
+    let mut runs = Vec::new();
     for e in selected {
         let Some(sh) = crate::merge::mergeable(e) else { continue };
         let (None, Some(stroke)) = (&sh.fill, &sh.stroke) else { continue };
         if paired.contains(&e.id) || closed_for_swap(&sh.path) { continue; }
-        let (owner, first_stroke) = *first.get_or_insert((e, stroke));
-        if !keeps_strokes && (stroke.width != first_stroke.width || stroke.profile != first_stroke.profile || stroke.style != first_stroke.style) {
-            return Err("Use matching stroke widths, profiles and line styles on the boundary before swapping to fill only.");
-        }
-        if e.color != owner.color || sh.warp.is_some() { return Err(OPEN); }
+        if sh.warp.is_some() { return Err(OPEN); }
         let edges = straight_edges(&sh.path, &e.transform).ok_or(OPEN)?;
-        if edges.is_empty() { return Err(OPEN); }
+        let start = edges.first().ok_or(OPEN)?[0];
+        let index = runs.len();
+        runs.push((e, stroke, start, edges.len()));
         for [a,b] in edges {
-            neighbours.entry(a).or_default().push(b);
-            neighbours.entry(b).or_default().push(a);
+            neighbours.entry(a).or_default().push((b, index));
+            neighbours.entry(b).or_default().push((a, index));
         }
-        members.insert(e.id);
     }
-    let Some((owner, _)) = first else { return Ok(None) };
-    if neighbours.len() < 3 || neighbours.values().any(|v| v.len() != 2) { return Err(OPEN); }
-    let start = *neighbours.keys().min().ok_or(OPEN)?;
-    let mut current = start;
-    let mut previous = None;
-    let mut points = Vec::with_capacity(neighbours.len());
-    loop {
-        points.push(Vec2::new(f32::from_bits(current[0]), f32::from_bits(current[1])));
-        let next = neighbours[&current].iter().copied().filter(|p| Some(*p) != previous).min().ok_or(OPEN)?;
-        previous = Some(current);
-        current = next;
-        if current == start { break; }
-        if points.len() == neighbours.len() { return Err(OPEN); }
+    if neighbours.values().any(|v| v.len() != 2) { return Err(OPEN); }
+    // Each connected component is a cycle. Compare only runs that will share a fill.
+    for &(owner, first_stroke, start, _) in &runs {
+        if outlines.contains_key(&owner.id) { continue; }
+        let mut current = start;
+        let mut previous = None;
+        let mut points = Vec::new();
+        let mut counts = HashMap::new();
+        loop {
+            points.push(Vec2::new(f32::from_bits(current[0]), f32::from_bits(current[1])));
+            let &(next, index) = neighbours[&current].iter().filter(|(p, _)| Some(*p) != previous).min().ok_or(OPEN)?;
+            let (e, stroke, _, _) = runs[index];
+            if e.color != owner.color { return Err(OPEN); }
+            if !keeps_strokes && (stroke.width != first_stroke.width || stroke.profile != first_stroke.profile || stroke.style != first_stroke.style) {
+                return Err("Use matching stroke widths, profiles and line styles on the boundary before swapping to fill only.");
+            }
+            *counts.entry(index).or_insert(0usize) += 1;
+            previous = Some(current);
+            current = next;
+            if current == start { break; }
+        }
+        let polygon = anicraft_geom::edit::polyline_path(&points, true);
+        if points.len() < 3 || !single_swap_region(&polygon) { return Err(OPEN); }
+        let path = polygon.transformed(&owner.transform.inverse().ok_or(OPEN)?);
+        let outline = Arc::new(OutlineFill { keep: owner.id, path });
+        for (index, count) in counts {
+            let (e, _, _, total) = runs[index];
+            if count != total { return Err(OPEN); }
+            outlines.insert(e.id, Arc::clone(&outline));
+        }
     }
-    if points.len() != neighbours.len() { return Err(OPEN); }
-    let polygon = anicraft_geom::edit::polyline_path(&points, true);
-    if !single_swap_region(&polygon) { return Err(OPEN); }
-    let path = polygon.transformed(&owner.transform.inverse().ok_or(OPEN)?);
-    Ok(Some(OutlineFill { keep: owner.id, members, path }))
+    Ok(outlines)
 }
 
 /// Convex outlines are cheap to recognise. For a concavity ask the planar
@@ -747,9 +755,9 @@ fn swap_paints(s: &mut Session, _: &Value) -> Result<Value> {
             let paired = raw_outline_pairs(elements.iter().map(|e| &**e)).map_err(|reason| EngineError::State(reason.into()))?;
             let outline = outline_fill(elements.iter().map(|e| &**e), &paired, fill.is_some(), stroke.is_some()).map_err(|reason| EngineError::State(reason.into()))?;
             let mut discard = HashSet::new();
-            let mut new_region = None;
+            let mut new_regions = Vec::new();
             for e in elements {
-                let boundary = outline.as_ref().filter(|o| o.members.contains(&e.id));
+                let boundary = outline.get(&e.id);
                 if let Some(o) = boundary && e.id == o.keep && stroke.is_some() {
                     // Keep every stroke run (including its profile) and insert the new
                     // fill immediately below the original boundary.
@@ -759,7 +767,7 @@ fn swap_paints(s: &mut Session, _: &Value) -> Result<Value> {
                         sh.stroke = None;
                         sh.fill = fill.map(Paint::Solid);
                     }
-                    new_region = Some(region);
+                    new_regions.push(region);
                 }
                 let ElementKind::Shape(sh) = &mut e.kind else { return Err(EngineError::State("Swap requires selected shapes.".into())) };
                 let (apply_fill, apply_stroke) = if paired.contains(&e.id) {
@@ -786,14 +794,15 @@ fn swap_paints(s: &mut Session, _: &Value) -> Result<Value> {
                 } else {
                     disabled_stroke = old_stroke;
                 }
-                removed.push((e.id, old_fill.filter(|_| sh.fill.is_none()), disabled_stroke));
                 if (paired.contains(&e.id) || boundary.is_some()) && (fill.is_some() || stroke.is_some()) && sh.fill.is_none() && sh.stroke.is_none() {
                     discard.insert(e.id);
+                } else {
+                    removed.push((e.id, old_fill.filter(|_| sh.fill.is_none()), disabled_stroke));
                 }
             }
             frame.elements.retain(|e| !discard.contains(&e.id));
             for id in discard { s.selection.remove(s.layer, id); }
-            if let Some(mut region) = new_region {
+            for mut region in new_regions {
                 let anchor = region.id;
                 region.id = ElementId(s.doc.alloc_id());
                 let id = region.id;
@@ -2062,6 +2071,8 @@ mod swap_paints_tests {
             let style = s.style.clone();
             let selection = s.selection.clone();
             let steps = s.history().undo_len();
+            let redo = s.history().redo_len();
+            let state = s.state;
             let reason = s.swap_paints_disabled_reason().expect("fill-only would lose distinct stroke settings");
             assert!(reason.contains("matching stroke"));
             assert!(s.execute("element.swap_paints", &json!({})).unwrap_err().to_string().contains(reason));
@@ -2069,6 +2080,8 @@ mod swap_paints_tests {
             assert_eq!(s.style, style);
             assert_eq!(s.selection, selection);
             assert_eq!(s.history().undo_len(), steps);
+            assert_eq!(s.history().redo_len(), redo);
+            assert_eq!(s.state, state);
         }
         s.style.use_fill = true;
         let before = s.selected_elements();
@@ -2085,6 +2098,41 @@ mod swap_paints_tests {
             assert_eq!(b.stroke.as_ref(), Some(&expected));
         }
         assert_eq!(after.iter().filter(|(_, e)| matches!(&e.kind, ElementKind::Shape(sh) if sh.fill == Some(Paint::Solid(Rgba::hex(0x00ff00))))).count(), 1);
+    }
+
+    #[test]
+    fn swap_paints_restores_stroke_settings_per_closed_boundary() {
+        let mut s = Session::default();
+        s.style.use_fill = false;
+        for (left, width, profile) in [(20, 4, "uniform"), (120, 8, "taper_start")] {
+            let corners = [(left,20), (left+60,20), (left+60,70), (left,70), (left,20)];
+            for edge in corners.windows(2) {
+                let ((x0,y0),(x1,y1)) = (edge[0], edge[1]);
+                s.execute("draw.line", &json!({"x0":x0,"y0":y0,"x1":x1,"y1":y1,"object":false,
+                    "stroke_width":width,"profile":profile})).unwrap();
+            }
+        }
+        s.execute("edit.select_all", &json!({})).unwrap();
+        let before = s.selected_elements();
+        assert!(before.len() > 2);
+        assert_eq!(s.swap_paints_disabled_reason(), None);
+        s.execute("element.swap_paints", &json!({})).unwrap();
+        let fills = s.selected_elements();
+        assert_eq!(fills.len(), 2);
+        for x in [50.0, 150.0] {
+            assert_eq!(fills.iter().filter(|(_, e)| matches!(&e.kind, ElementKind::Shape(sh) if
+                sh.fill.is_some() && sh.stroke.is_none() && sh.path.contains(Vec2::new(x, 45.0), &e.transform, sh.fill_rule))).count(), 1);
+        }
+        assert_eq!(s.swap_paints_disabled_reason(), None);
+        s.execute("element.swap_paints", &json!({})).unwrap();
+        let restored = s.selected_elements();
+        assert_eq!(restored.len(), 2);
+        for (_, e) in restored {
+            let original = &before.iter().find(|(_, run)| run.id == e.id).unwrap().1;
+            let (ElementKind::Shape(a), ElementKind::Shape(b)) = (&original.kind, &e.kind) else { panic!("expected shapes") };
+            assert!(b.fill.is_none() && b.stroke.is_some());
+            assert_eq!(b.stroke, a.stroke);
+        }
     }
 
     #[test]

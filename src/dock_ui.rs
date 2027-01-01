@@ -555,7 +555,7 @@ fn tools_bar(app: &mut App, ui: &mut egui::Ui, side: Side, layout: &Layout, acts
             let align = if side == Side::Left { egui::RectAlign::RIGHT_START } else { egui::RectAlign::LEFT_START };
             crate::panels::tools_aligned(app, ui, crate::panels::ToolFlow::Column, align);
         } else {
-            ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(GRIP, ui.available_height()), Sense::hover());
                 grip(ui, r, false, Where::Bar(side), layout, acts);
                 ui.add_space(4.0);

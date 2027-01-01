@@ -112,14 +112,14 @@ pub(crate) fn tools_aligned(app: &mut App, ui: &mut egui::Ui, flow: ToolFlow, al
             egui::ScrollArea::vertical().id_salt("tools").max_height(height).scroll_bar_visibility(hidden).show(ui, |ui| {
                 egui::Frame::NONE.inner_margin(egui::Margin::symmetric(6, 0)).show(ui, |ui| ui.vertical_centered(|ui| items(app, ui)));
             });
-            ui.vertical_centered(|ui| tool_footer(app, ui, flow));
+            ui.vertical_centered(|ui| tool_footer(app, ui, flow, area));
         }
         ToolFlow::Row => {
             let width = (ui.available_width() - 2.0 * (TOOL_BUTTON + gap.x) - (TARGET + COLOUR_ROW_GAP) - 4.0).max(0.0);
             egui::ScrollArea::horizontal().id_salt("tools_row").max_width(width).scroll_bar_visibility(hidden).show(ui, |ui| {
                 egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 6)).show(ui, |ui| ui.horizontal(|ui| items(app, ui)));
             });
-            ui.horizontal(|ui| tool_footer(app, ui, flow));
+            ui.horizontal(|ui| tool_footer(app, ui, flow, area));
         }
         ToolFlow::Grid => {
             let height = (ui.available_height() - TOOL_BUTTON - gap.y - swap_strip - 4.0).max(0.0);
@@ -129,14 +129,14 @@ pub(crate) fn tools_aligned(app: &mut App, ui: &mut egui::Ui, flow: ToolFlow, al
                     items(app, ui);
                 });
             });
-            ui.horizontal(|ui| tool_footer(app, ui, flow));
+            ui.horizontal(|ui| tool_footer(app, ui, flow, area));
         }
     }
 }
 
 const COLOUR_ROW_GAP: f32 = 1.0;
 
-fn tool_footer(app: &mut App, ui: &mut egui::Ui, flow: ToolFlow) {
+fn tool_footer(app: &mut App, ui: &mut egui::Ui, flow: ToolFlow, area: Rect) {
     // Snap to Objects (Animate's magnet, ADR 0042): on, dragged points and selections snap
     // to points, lines and fill edges.
     let (rect, resp) = ui.allocate_exact_size(vec2(TOOL_BUTTON, TOOL_BUTTON), Sense::click());
@@ -159,13 +159,13 @@ Dragged points and selections snap to points, lines and fill edges within 10 pix
     if resp.clicked() {
         app.run("draw.snap_to_objects", json!({}));
     }
-    tool_swatches(app, ui, flow);
+    tool_swatches(app, ui, flow, area);
 }
 
 /// The stroke and fill swatches under the tools, as in Animate: the stroke's frame at the top
 /// left, the fill behind it. A click on either opens the colour picker (#246); the colour is
 /// the tools' (what they draw next) and, with shapes selected, theirs too.
-fn tool_swatches(app: &mut App, ui: &mut egui::Ui, flow: ToolFlow) {
+fn tool_swatches(app: &mut App, ui: &mut egui::Ui, flow: ToolFlow, area: Rect) {
     let bar = crate::dock_ui::BAR;
     let (swap_rect, wells) = if flow == ToolFlow::Row {
         let size = vec2(TARGET + COLOUR_ROW_GAP + TOOL_BUTTON, TOOL_BUTTON);
@@ -174,7 +174,9 @@ fn tool_swatches(app: &mut App, ui: &mut egui::Ui, flow: ToolFlow) {
         (swap, pos2(swap.right() + COLOUR_ROW_GAP, r.top()))
     } else {
         let (r, _) = ui.allocate_exact_size(vec2(bar, TARGET + COLOUR_ROW_GAP + TOOL_BUTTON), Sense::hover());
-        let swap = Rect::from_min_size(pos2(r.center().x, r.top()), vec2(bar * 0.5, TARGET));
+        // The side panel's separator takes a point out of the nominal bar width.
+        let content = r.intersect(area).intersect(ui.clip_rect());
+        let swap = Rect::from_min_size(pos2(content.center().x, r.top()), vec2(content.width() * 0.5, TARGET));
         (swap, pos2(r.center().x - TOOL_BUTTON * 0.5, swap.bottom() + COLOUR_ROW_GAP))
     };
     let fill_rect = Rect::from_min_size(wells, vec2(24.0, 24.0));
